@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "$(git symbolic-ref --quiet HEAD)" = refs/heads/main ]; then
+    echo "Создайте ветку LST-<номер>--<slug> до начала работы. Коммит в main запрещён." >&2
+    exit 1
+fi
+git diff --cached --check
