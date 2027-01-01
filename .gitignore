@@ -1,0 +1,33 @@
+# Editors and .NET build products
+.vs/
+.idea/
+[Bb]in/
+[Oo]bj/
+TestResults/
+artifacts/
+*.user
+*.suo
+*.log
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.local.json
+*.pfx
+*.pem
+*.key
+secrets.json
+
+# Captured screens, OCR data and local model weights
+captures/
+recordings/
+private/
+.cache/
+models/
+*.onnx
+*.onnx_data
+*.safetensors
+*.mp4
+*.mkv
+*.dmp
