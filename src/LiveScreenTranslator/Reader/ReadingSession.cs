@@ -11,6 +11,7 @@ internal sealed class ReadingSession : IDisposable
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly ScreenCapture _capture;
+    private readonly Source _source;
     private readonly Action<Reading> _onResult;
     private readonly Action<string> _onError;
     private readonly Channel<CapturedFrame> _frames = Channel.CreateBounded<CapturedFrame>(
@@ -21,6 +22,7 @@ internal sealed class ReadingSession : IDisposable
     private readonly string? _enginePath;
     private readonly bool _quiet;
     private bool _glossary, _joinDialogues;
+    private TextBlockGroup[] _sourceGroups = [];
     private TextBlockGroup[] _groups = [];
     private TranslationPlan[] _plans = [];
     private IReadOnlyList<OcrLine> _lines = [];
@@ -32,6 +34,7 @@ internal sealed class ReadingSession : IDisposable
     internal ReadingSession(Source target, string? enginePath, Action<Reading> onResult, Action<string> onError,
         bool quiet = false, bool glossary = false, bool joinDialogues = true)
     {
+        _source = target;
         _enginePath = enginePath;
         _quiet = quiet;
         _glossary = glossary && enginePath != null;
@@ -83,11 +86,14 @@ internal sealed class ReadingSession : IDisposable
                 previous = frame;
                 using (last)
                 {
-                    if (last != null && last.Width == frame.Width && last.Height == frame.Height &&
+                    if (!heights.NeedsConfirmation && last != null && last.Width == frame.Width && last.Height == frame.Height &&
                         IsSameFrame(last.Bytes, frame.Bytes, frame.Width, frame.Height))
                         continue;
                 }
                 var raw = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token, _quiet);
+                int top = WindowFit.ClientTop(_source, frame.Width, frame.Height);
+                if (top > 0)
+                    raw = raw.Where(l => l.Bounds.Y + l.Bounds.Height > top).ToArray();
                 bool sameSize = _width == frame.Width && _height == frame.Height;
                 var lines = heights.Track(sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw, !sameSize);
                 var backgrounds = lines.Select(line =>
@@ -142,11 +148,17 @@ internal sealed class ReadingSession : IDisposable
 
     private void GroupLines()
     {
-        _groups = _joinDialogues ? DialogueGrouping.Group(_lines) :
+        _sourceGroups = _joinDialogues ? DialogueGrouping.Group(_lines) :
             _lines.Select(l => new TextBlockGroup(l.Text, [l])).ToArray();
-        _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
+        PreparePlans();
         if (_enginePath != null && _plans.Any(NeedsModel))
             _changes.Writer.TryWrite(true);
+    }
+
+    private void PreparePlans()
+    {
+        _groups = DialogueFallback.Expand(_sourceGroups, _cache);
+        _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
     }
 
     private bool NeedsModel(TranslationPlan plan) =>
@@ -174,22 +186,34 @@ internal sealed class ReadingSession : IDisposable
                     }
                     if (batch.Length == 0)
                         break;
-                    string[] answers = await model.TranslateAsync(batch, token);
+                    string[] answers = await DialogueSentences.TranslateAsync(model, batch, token);
                     lock (_gate)
                     {
+                        // Пока модель работала, состав реплик или режим перевода мог измениться.
+                        bool relevant = false;
                         for (int i = 0; i < batch.Length; ++i)
+                        {
+                            if (!_plans.Any(p => p.Term == null && p.ModelText == batch[i]))
+                                continue;
                             _cache[batch[i]] = CheckTranslation(batch[i], answers[i]);
+                            relevant = true;
+                        }
+                        if (!relevant) continue;
+
+                        // Новый план попадёт в следующую итерацию даже на неподвижном кадре.
+                        if (_groups.Any(g => g.Lines.Length > 1 && batch.Contains(g.Text)))
+                            PreparePlans();
 
                         // Оставляем текущие надписи даже на густо заполненном экране.
                         if (_cache.Count > 512)
                         {
                             var current = _plans.Select(p => p.ModelText).ToHashSet();
+                            // Иначе очистка кеша снова запустит неудачную склейку на следующем кадре.
+                            current.UnionWith(_sourceGroups.Where(g => g.Lines.Length > 1).Select(g => g.Text));
                             foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
                                 _cache.Remove(key);
                         }
-                        // Ответ старому кадру может пригодиться только для совпавших строк нового.
-                        if (_plans.Any(p => p.Term == null && batch.Contains(p.ModelText)))
-                            Publish();
+                        Publish();
                     }
                 }
             }
@@ -232,7 +256,7 @@ internal sealed class ReadingSession : IDisposable
             {
                 var line = group.Lines[i];
                 lines.Add(new TranslatedLine(line.Text, parts[i], line.Bounds, backgrounds[line],
-                    line.InkHeight, MaskOnly: translation.Length > 0 && parts[i].Length == 0));
+                    line.InkHeight, MaskOnly: translation.Length > 0 && parts[i].Length == 0, ColumnRight: line.ColumnRight));
             }
         }
         _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
@@ -255,5 +279,40 @@ internal sealed class ReadingSession : IDisposable
         _stop.Cancel();
         _frames.Writer.TryComplete();
         _changes.Writer.TryComplete();
+    }
+}
+
+internal static class DialogueFallback
+{
+    // В кеше хранятся уже проверенные ответы. Отсутствие ключа означает ожидание,
+    // а пустое значение — что модель не вернула пригодного перевода.
+    internal static TextBlockGroup[] Expand(TextBlockGroup[] groups, IReadOnlyDictionary<string, string> cache)
+    {
+        List<TextBlockGroup>? expanded = null;
+        for (int i = 0; i < groups.Length; i++)
+        {
+            var group = groups[i];
+            if (group.Lines.Length > 1 && cache.TryGetValue(group.Text, out var answer) &&
+                NeedsSeparateLines(group, answer))
+            {
+                expanded ??= [.. groups.Take(i)];
+                foreach (var line in group.Lines)
+                    expanded.Add(new TextBlockGroup(line.Text, [line]));
+            }
+            else
+                expanded?.Add(group);
+        }
+        return expanded?.ToArray() ?? groups;
+    }
+
+    private static bool NeedsSeparateLines(TextBlockGroup group, string answer)
+    {
+        // Если слов меньше, чем строк, при переносе пришлось бы скрыть часть оригинала.
+        if (answer.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < group.Lines.Length)
+            return true;
+
+        // Короткие переводы могут быть лаконичными. Проверяем резкое сокращение длинных фраз.
+        int letters = group.Text.Count(char.IsLetterOrDigit);
+        return letters >= 48 && answer.Count(char.IsLetterOrDigit) * 3 <= letters;
     }
 }

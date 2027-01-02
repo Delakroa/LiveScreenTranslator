@@ -24,6 +24,18 @@ internal sealed class WindowFit : IDisposable
 
     internal static bool CanFit(Source target) => Plan(target, out _, out _);
 
+    // У обычного окна Windows в кадр захвата попадает и системная строка заголовка.
+    internal static int ClientTop(Source source, int width, int height)
+    {
+        if (source.IsMonitor || !source.IsAlive) return 0;
+        var area = source.Area();
+        var origin = new PointXY();
+        if (area.Width != width || area.Height != height || !ClientToScreen(source.Handle, ref origin))
+            return 0;
+        int top = origin.Y - area.Y;
+        return top > 0 && top < height / 3 ? top : 0;
+    }
+
     internal static WindowFit? TryFit(Source target)
     {
         if (!Plan(target, out var before, out var expected) ||

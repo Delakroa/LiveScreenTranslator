@@ -5,16 +5,24 @@ internal sealed class TextHeightTracker
 {
     private record Anchor(string Key, int Width, int Height, int X, int Y, int Misses);
     private List<Anchor> _anchors = [];
+    private readonly ParagraphTracker _paragraphs = new();
+    internal bool NeedsConfirmation => _paragraphs.NeedsConfirmation;
 
     internal IReadOnlyList<OcrLine> Track(IReadOnlyList<OcrLine> current, bool reset)
     {
         if (reset) _anchors.Clear();
+        current = _paragraphs.Track(current, reset);
         var next = new List<Anchor>(current.Count);
         var result = new OcrLine[current.Count];
         var used = new bool[_anchors.Count];
         for (int i = 0; i < current.Count; i++)
         {
             var line = current[i];
+            if (line.ColumnRight > 0)
+            {
+                result[i] = line;
+                continue;
+            }
             var b = line.Bounds;
             string key = string.Concat(line.Text.Where(char.IsAsciiLetter));
             int height = line.InkHeight > 0 ? line.InkHeight : b.Height;

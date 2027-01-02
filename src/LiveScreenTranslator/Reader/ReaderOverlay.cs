@@ -6,7 +6,7 @@ using System.Windows.Media;
 namespace LiveScreenTranslator.Reader;
 
 internal sealed record TranslatedLine(string Original, string Translation, Int32Rect Bounds,
-    CaptionBackdrop Backdrop, int InkHeight = 0, bool MaskOnly = false);
+    CaptionBackdrop Backdrop, int InkHeight = 0, bool MaskOnly = false, int ColumnRight = 0);
 
 internal sealed class ReaderOverlay : IDisposable
 {
@@ -159,6 +159,7 @@ internal sealed class ReaderOverlay : IDisposable
                 // Соседние строки делят зазор пополам. Плашка всегда покрывает оригинал.
                 double left = 0, right = screen.Right;
                 bool fixedSize = _textSize > 0;
+                bool paragraph = _lines[i].ColumnRight > 0;
                 double inkHeight = Math.Max(1, (_lines[i].InkHeight > 0 ?
                     _lines[i].InkHeight : _lines[i].Bounds.Height) / dpi.DpiScaleY);
                 double extra = Math.Max(3, ((fixedSize ? _textSize : inkHeight) - box.Height) / 2 + 2);
@@ -167,26 +168,34 @@ internal sealed class ReaderOverlay : IDisposable
                 {
                     if (other.IsEmpty || other.Bottom < box.Top - 2 * extra || other.Top > box.Bottom + 2 * extra)
                         continue;
-                    if (other.Right <= box.Left)
-                        left = Math.Max(left, (other.Right + box.Left) / 2);
-                    else if (other.Left >= box.Right)
-                        right = Math.Min(right, (other.Left + box.Right) / 2);
-                    else if (other.Bottom <= box.Top)
+                    if (other.Bottom <= box.Top)
                         top = Math.Max(top, (other.Bottom + box.Top) / 2);
                     else if (other.Top >= box.Bottom)
                         bottom = Math.Min(bottom, (other.Top + box.Bottom) / 2);
+                    else if (other.Right <= box.Left)
+                        left = Math.Max(left, (other.Right + box.Left) / 2);
+                    else if (other.Left >= box.Right)
+                        right = Math.Min(right, (other.Left + box.Right) / 2);
                 }
 
-                // Кегль включает вертикальные поля. Сопоставляем только видимую высоту глифов.
-                double font = fixedSize ? _textSize : Math.Clamp(Math.Round(inkHeight * 1.3), 9, 300);
+                if (paragraph)
+                {
+                    left = Math.Max(left, box.Left - 3);
+                    right = Math.Min(right, (_lines[i].ColumnRight + _dx) / dpi.DpiScaleX + 3);
+                }
+                // У абзаца один кегль и одна базовая линия на каждой позиции. Буквы
+                // с выносными элементами не должны влиять на масштаб остальных букв.
+                double font = fixedSize ? _textSize :
+                    Math.Clamp(Math.Round(inkHeight * (paragraph ? 1.18 : 1.3)), 9, 300);
                 var caption = new FormattedText(text, CultureInfo.GetCultureInfo("ru-RU"),
                     FlowDirection.LeftToRight, Typeface, font,
                     backdrop.UseDarkText ? LightEdge : DarkEdge, dpi.PixelsPerDip);
                 // У FormattedText в Extent есть по пикселю для сглаживания сверху и снизу.
-                double sy = fixedSize ? 1 : inkHeight / Math.Max(1, caption.Extent - 2 / dpi.PixelsPerDip);
+                double sy = fixedSize || paragraph ? 1 : inkHeight / Math.Max(1, caption.Extent - 2 / dpi.PixelsPerDip);
                 double room = Math.Max(1, right - left - 6);
                 // При нехватке места слегка сужаем текст, сохраняя высоту букв.
-                double sx = fixedSize ? 1 : Math.Clamp(room / Math.Max(1, caption.Width), sy * .8, sy);
+                double sx = fixedSize && !paragraph ? 1 :
+                    Math.Clamp(room / Math.Max(1, caption.Width), sy * (paragraph ? .60 : .8), sy);
                 if (caption.Width * sx > room)
                 {
                     caption.MaxTextWidth = room / sx;
@@ -194,12 +203,14 @@ internal sealed class ReaderOverlay : IDisposable
                     caption.Trimming = TextTrimming.CharacterEllipsis;
                 }
                 double width = Math.Min(right - left, Math.Max(box.Width + 6, caption.Width * sx + 10));
-                double x = Math.Clamp(box.Left - (width - box.Width) / 2, left, Math.Max(left, right - width));
+                double x = paragraph ? left :
+                    Math.Clamp(box.Left - (width - box.Width) / 2, left, Math.Max(left, right - width));
                 double height = bottom - top;
-                double center = caption.Height + caption.OverhangAfter - caption.Extent / 2;
+                double tx = paragraph ? box.Left : x + (width - caption.Width * sx) / 2;
+                double ty = paragraph ? box.Top + (inkHeight + font * .7) / 2 - caption.Baseline :
+                    box.Top + box.Height / 2 - (caption.Height + caption.OverhangAfter - caption.Extent / 2) * sy;
                 dc.DrawRoundedRectangle(backdrop.Background, null, new Rect(x, top, width, height), 3, 3);
-                dc.PushTransform(new TranslateTransform(Math.Round(x + (width - caption.Width * sx) / 2),
-                    Math.Round(box.Top + box.Height / 2 - center * sy)));
+                dc.PushTransform(new TranslateTransform(Math.Round(tx), Math.Round(ty)));
                 dc.PushTransform(new ScaleTransform(sx, sy));
                 dc.DrawText(caption, new Point(0, 1));
                 caption.SetForegroundBrush(backdrop.UseDarkText ? Ink : Brushes.White);
