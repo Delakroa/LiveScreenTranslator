@@ -1,7 +1,7 @@
 <Window x:Class="LiveScreenTranslator.Reader.ReaderWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LiveScreenTranslator 0.4.0" Width="840" Height="690" MinWidth="750" MinHeight="570"
+        Title="LiveScreenTranslator 0.4.1" Width="840" Height="690" MinWidth="750" MinHeight="570"
         WindowStyle="None" Background="#10161D" Foreground="#EFF4F7" FontFamily="Segoe UI"
         FontSize="14" WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
@@ -25,7 +25,7 @@
                 <Path Stroke="#7EE4CA" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeEndLineCap="Round"
                       Data="M0,8 V1 H8 M16,1 H23 V8 M23,16 V23 H16 M8,23 H0 V16 M7,7 V17 H13 M11,7 H19 M15,7 V15"/>
                 <TextBlock Margin="12,0,10,0" FontSize="17" FontWeight="SemiBold" Text="LiveScreenTranslator"/>
-                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.4.0"/>
+                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.4.1"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource ChromeKey}" Content="&#xE921;" ToolTip="Свернуть" Click="MinimizeClick"/>

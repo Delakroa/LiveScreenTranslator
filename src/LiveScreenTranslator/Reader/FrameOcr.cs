@@ -71,9 +71,10 @@ internal sealed class FrameOcr(EnglishOcr ocr)
         bool light = EnglishOcr.HasLightParagraph(pixels, width, height);
         // На фоне может идти анимация даже во время неподвижной фазы мигания.
         if (previous == null || light != _light) _marker = null;
-        else if (_marker == null || !_marker.StillVisible(previous, pixels, width, light))
+        else
         {
-            _marker = DialogueMarker.Find(Lines, previous, pixels, width, height, changes, light);
+            if (_marker == null || !_marker.StillVisible(previous, pixels, width))
+                _marker = DialogueMarker.Find(Lines, previous, pixels, width, height, changes, light);
             if (_marker != null && _marker.OnlyChange(previous, pixels, width, changes)) return false;
         }
 
@@ -96,6 +97,8 @@ internal sealed class FrameOcr(EnglishOcr ocr)
         }
         Lines = _marker?.Restore(rows) ?? rows;
         if (_marker != null && !Lines.Contains(_marker.Line)) _marker = null;
+        if (Lines.Any(l => l.Text.EndsWith('V') || l.Text.EndsWith('v')))
+            Lines = Lines.Select(l => DialogueMarker.TrimOutline(l, pixels, width)).ToArray();
         _light = light;
         return true;
 

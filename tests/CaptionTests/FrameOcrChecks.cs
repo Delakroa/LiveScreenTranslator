@@ -96,6 +96,29 @@ internal static class FrameOcrChecks
             }
             Check(Find(line, clean, cursor) == null, "rectangular highlight");
             Check(Find(line, clean, letter) == null, "ordinary V");
+            Check(Find(line with { Text = "Wait for me:" }, clean, shown) != null, "colon");
+            Check(Find(line with { Text = "Wait for me" }, clean, shown) != null, "no punctuation");
+            Check(Find(line with { Text = "Use key: V" }, clean, shown) == null, "key after a colon");
+            var binding = line with { Text = "Use key:V", Bounds = new(20, 40, 196, 30) };
+            Check(DialogueMarker.TrimOutline(binding, letter, width) == binding, "real V on the first frame");
+            Check(DialogueMarker.TrimOutline(binding, cursor, width) == binding, "box on the first frame");
+            var shifted = shown.ToArray();
+            Paint(shifted, 36, 52, paper);
+            Check(!marker.StillVisible(shown, shifted, width), "edit under stationary marker");
+            Check(Find(line, clean, shifted) == null, "edit and new marker");
+            var fade = shown.ToArray();
+            Paint(fade, 36, 52, (byte)(dark ? ink + 24 : ink - 24));
+            var dim = shown.ToArray();
+            Paint(dim, 36, 52, (byte)(dark ? ink + 48 : ink - 48));
+            Check(marker.StillVisible(shown, fade, width) && !marker.StillVisible(fade, dim, width), "gradual edit");
+            var typed = clean.ToArray();
+            for (int y = 0; y < 12; y++)
+            for (int stroke = 0; stroke < 2; stroke++)
+            {
+                Paint(typed, 201 + stroke + 6 * y / 11, 58 + y, ink);
+                Paint(typed, 216 - stroke - 6 * y / 11, 58 + y, ink);
+            }
+            Check(Find(line with { Text = "Talk to Li", InkHeight = 20 }, clean, typed) == null, "appended wide v");
             var correction = clean.ToArray();
             Paint(correction, 188, 60, paper);
             Paint(correction, 190, 60, ink);
@@ -114,13 +137,15 @@ internal static class FrameOcrChecks
             Check(marker.StillVisible(shown, animated, width), "animation elsewhere");
             if (!dark)
             {
+                var filtered = DialogueMarker.Find([line], clean, shown, width, height, changes, light: true)
+                    ?? throw new InvalidOperationException("Missing marker after filtering");
                 Paint(animated, 21, 60, 75);
                 Check(!marker.StillVisible(shown, animated, width) &&
-                    marker.StillVisible(shown, animated, width, light: true), "filtered animation behind letters");
+                    filtered.StillVisible(shown, animated, width), "filtered animation behind letters");
                 Check(DialogueMarker.Find([line], clean, animated, width, height, changes, light: true) != null,
                     "marker and dark animation in the same frame");
                 Paint(animated, 20, 60, paper);
-                Check(!marker.StillVisible(shown, animated, width, light: true), "changed light letter");
+                Check(!filtered.StillVisible(shown, animated, width), "changed light letter");
             }
             Check(marker.Restore([neighbor]).SequenceEqual([line, neighbor]), "missing OCR line");
             var noise = line with { Text = "Wait for mel V", Bounds = new(20, 42, 195, 32) };
