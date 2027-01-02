@@ -38,6 +38,8 @@ internal static class Program
                     await TypeTests.VerifyAsync();
                 else if (args.Contains("--marker"))
                     await MarkerTrial.RunAsync(args.Contains("--measure"));
+                else if (args.Contains("--marker-stress"))
+                    await MarkerStress.RunAsync(args.Contains("--measure"));
                 else if (args.Contains("--benchmark"))
                     await OcrBenchmark.RunAsync();
                 else if (args.Contains("--prompts"))
