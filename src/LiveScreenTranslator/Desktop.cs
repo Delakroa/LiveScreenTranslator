@@ -84,7 +84,7 @@ internal static class Desktop
     private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
 
     [DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(nint hwnd, uint affinity);
+    internal static extern bool SetWindowDisplayAffinity(nint hwnd, uint affinity);
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, int flags);

@@ -1,0 +1,283 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace LiveScreenTranslator.Reader;
+
+internal partial class ReaderWindow : Window
+{
+    private const int StopKey = 101;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(90) };
+    private ReadingSession? _session;
+    private ReaderOverlay? _overlay;
+    private Source? _target;
+    private Reading? _result;
+    private bool _hotkey, _opening, _closed;
+    private int _generation;
+
+    internal ReaderWindow()
+    {
+        InitializeComponent();
+        if (!LocalModel.Available)
+        {
+            Mode.Text = "Только распознавание  ·  Без модели";
+            Mode.Foreground = Brushes.Wheat;
+            Toggle.Content = "Распознать";
+            ShowOverlay.IsChecked = false;
+            ShowOverlay.IsEnabled = false;
+        }
+        SourceInitialized += (_, _) =>
+        {
+            HwndSource.FromHwnd(Desktop.Handle(this))?.AddHook(WindowMessage);
+            Reload();
+        };
+        Activated += (_, _) => { if (_session is null && !_opening) Reload(); };
+        _timer.Tick += (_, _) => Paint();
+        Closing += (_, _) => { _closed = true; Stop(); };
+    }
+
+    private void Reload(Source? desired = null)
+    {
+        var list = Source.List();
+        if (desired != null && desired.IsAlive)
+        {
+            list.RemoveAll(s => s.Handle == desired.Handle && s.ProcessId == desired.ProcessId);
+            list.Insert(0, desired);
+        }
+        else if (Sources.SelectedItem is Source selected)
+        {
+            desired = list.Find(s => s.Handle == selected.Handle && s.ProcessId == selected.ProcessId);
+        }
+        Sources.ItemsSource = list;
+        Sources.SelectedItem = desired;
+        UpdateControls();
+    }
+
+    private void UpdateControls()
+    {
+        bool running = _session != null;
+        Refresh.IsEnabled = Sources.IsEnabled = TryPad.IsEnabled = !running && !_opening;
+        Toggle.IsEnabled = !_opening && Sources.SelectedItem is Source;
+        Toggle.Content = running ? "Остановить" : LocalModel.Available ? "Начать перевод" : "Распознать";
+        Toggle.Opacity = Toggle.IsEnabled ? 1 : .55;
+    }
+
+    private void SourceChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_session != null || _opening)
+            return;
+        Status.Text = Sources.SelectedItem is Source { IsMonitor: true }
+            ? "После запуска будет виден весь монитор" : "Захват выключен";
+        UpdateControls();
+    }
+
+    private void ToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_session != null)
+            Stop();
+        else if (Sources.SelectedItem is Source source)
+            Start(source);
+    }
+
+    private void Start(Source source)
+    {
+        if (!source.IsAlive)
+        {
+            Stop("Источник уже закрыт. Обновите список окон.");
+            return;
+        }
+        int id = ++_generation;
+        try
+        {
+            _target = source;
+            if (source.IsMonitor && !Desktop.SetWindowDisplayAffinity(Desktop.Handle(this), 0x11))
+                throw new InvalidOperationException();
+            _session = new ReadingSession(source, LocalModel.Available ? LocalModel.Location : null,
+                reading => Dispatcher.BeginInvoke(() =>
+                {
+                    if (id == _generation)
+                        ShowReading(reading);
+                }),
+                error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }));
+            _hotkey = RegisterHotKey(Desktop.Handle(this), StopKey, 0x4003, 'T');
+            HotkeyText.Text = _hotkey ? "Ctrl + Alt + T   ·   Стоп" : "Остановка кнопкой";
+            Status.Text = "Жду первый кадр…";
+            Indicator.Fill = Brushes.Aquamarine;
+            Hint.Text = "Ищу английский текст…";
+            Detail.Text = "Если окно свёрнуто, разверните его.";
+            UpdateControls();
+            _timer.Start();
+            if (!source.IsMonitor)
+                Source.SetForegroundWindow(source.Handle);
+        }
+        catch (Exception)
+        {
+            Stop("Не удалось запустить захват выбранного источника.");
+        }
+    }
+
+    private void ShowReading(Reading reading)
+    {
+        _result = reading;
+        Rows.ItemsSource = reading.Lines.Select(line => new
+        {
+            line.Original,
+            Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
+        }).ToArray();
+        Blank.Visibility = reading.Lines.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Hint.Text = "Пока нет английских строк";
+        Detail.Text = "Попробуйте набрать фразу или увеличить размер текста в окне.";
+        int count = reading.Lines.Count(l => l.Translation.Length > 0);
+        Status.Text = reading.Pending ? "Перевожу на ПК…" :
+            !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
+            reading.Lines.Length == 0 ? "Захват включён" :
+            $"Переведено {count} из {reading.Lines.Length}   ·   {reading.ElapsedMs} мс";
+        Status.ToolTip = "Время обработки последнего изменившегося кадра без ожидания захвата и вывода.";
+        Paint();
+    }
+
+    private void Paint()
+    {
+        if (_target == null || !_target.IsAlive)
+        {
+            Stop("Источник закрыт или отключён.");
+            return;
+        }
+        if (ShowOverlay.IsChecked != true || !_target.CanDisplay || _result is null)
+        {
+            _overlay?.Hide();
+            return;
+        }
+        var area = _target.Area();
+        if (area.Width != _result.Width || area.Height != _result.Height)
+        {
+            _overlay?.Hide();
+            return;
+        }
+        var lines = _result.Lines.Where(l => l.Translation.Length > 0);
+        if (_target.IsMonitor && WindowState != WindowState.Minimized)
+        {
+            var box = Desktop.WindowBounds(Desktop.Handle(this));
+            lines = lines.Where(l => l.Bounds.X + area.X > box.Right ||
+                l.Bounds.X + l.Bounds.Width + area.X < box.Left ||
+                l.Bounds.Y + area.Y > box.Bottom || l.Bounds.Y + l.Bounds.Height + area.Y < box.Top);
+        }
+        var visible = lines.ToArray();
+        if (visible.Length == 0)
+        {
+            _overlay?.Hide();
+            return;
+        }
+        try
+        {
+            _overlay ??= new ReaderOverlay();
+            _overlay.Present(area, visible);
+        }
+        catch (Exception)
+        {
+            ShowOverlay.IsChecked = false;
+            _overlay?.Dispose();
+            _overlay = null;
+            Status.Text = "Слой недоступен. Перевод виден в таблице.";
+        }
+    }
+
+    private void Stop(string? error = null)
+    {
+        ++_generation;
+        _timer.Stop();
+        if (_hotkey)
+            UnregisterHotKey(Desktop.Handle(this), StopKey);
+        _hotkey = false;
+        _session?.Dispose();
+        _session = null;
+        _overlay?.Dispose();
+        _overlay = null;
+        if (_target is { IsMonitor: true })
+            Desktop.SetWindowDisplayAffinity(Desktop.Handle(this), 0);
+        _target = null;
+        _result = null;
+        Rows.ItemsSource = null;
+        Blank.Visibility = Visibility.Visible;
+        Hint.Text = "Захват остановлен";
+        Detail.Text = error ?? "Выберите источник или проверьте перевод на своей фразе.";
+        Indicator.Fill = error == null ? Brushes.LightSlateGray : Brushes.Wheat;
+        HotkeyText.Text = "";
+        Status.ToolTip = null;
+        Status.Text = error == null ? "Захват выключен" : "Захват завершён";
+        UpdateControls();
+    }
+
+    private static Process Launch(string mode) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        UseShellExecute = false, ArgumentList = { mode }
+    }) ?? throw new InvalidOperationException();
+
+    private async void PadClick(object sender, RoutedEventArgs e)
+    {
+        _opening = true;
+        UpdateControls();
+        try
+        {
+            using var pad = Launch("--pad");
+            for (int i = 0; i < 100 && !pad.HasExited && pad.MainWindowHandle == 0; ++i)
+            {
+                await Task.Delay(60);
+                if (_closed) return;
+                pad.Refresh();
+            }
+            if (pad.HasExited || pad.MainWindowHandle == 0)
+                throw new InvalidOperationException();
+            var source = Source.Window(pad.MainWindowHandle, "Окно для своей фразы");
+            if (source.ProcessId != pad.Id)
+                throw new InvalidOperationException();
+            var area = SystemParameters.WorkArea;
+            if (WindowState == WindowState.Normal && area.Width >= ActualWidth + 650)
+            {
+                Left = area.Left + (area.Width - ActualWidth - 640) / 2;
+                var point = PointToScreen(new Point(ActualWidth + 20, 0));
+                var bounds = source.Area();
+                Desktop.Position(source.Handle, new Int32Rect((int)point.X, (int)point.Y, bounds.Width, bounds.Height));
+            }
+            Reload(source);
+            Start(source);
+        }
+        catch (Exception)
+        {
+            Stop("Не удалось открыть тестовое окно. Попробуйте выбрать Блокнот.");
+        }
+        finally
+        {
+            _opening = false;
+            UpdateControls();
+        }
+    }
+
+    private nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == 0x0312 && wParam == StopKey && _hotkey)
+        {
+            Stop();
+            handled = true;
+        }
+        return 0;
+    }
+
+    private void DoorClick(object sender, RoutedEventArgs e)
+    {
+        try { Launch("--door").Dispose(); }
+        catch (Exception) { Status.Text = "Не удалось открыть демо."; }
+    }
+
+    private void RefreshClick(object sender, RoutedEventArgs e) => Reload();
+    private void MinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void MaximizeClick(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void CloseClick(object sender, RoutedEventArgs e) => Close();
+
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint hwnd, int id);
+}

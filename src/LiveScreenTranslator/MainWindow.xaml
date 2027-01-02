@@ -11,53 +11,7 @@
                       ResizeBorderThickness="6" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
     <Window.Resources>
-        <Style TargetType="Button">
-            <Setter Property="Foreground" Value="#E2E9F0"/>
-            <Setter Property="Background" Value="#202B37"/>
-            <Setter Property="BorderBrush" Value="#334150"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="15,8"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Box" CornerRadius="7" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#9AEBD7"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Box" Property="Opacity" Value=".72"/>
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#FAD293"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="ChromeKey" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="Height" Value="32"/>
-            <Setter Property="Width" Value="37"/>
-            <Setter Property="Padding" Value="0"/>
-        </Style>
-        <Style x:Key="KeyCap" TargetType="Border">
-            <Setter Property="BorderBrush" Value="#465460"/>
-            <Setter Property="Background" Value="#1C2530"/>
-            <Setter Property="CornerRadius" Value="5"/>
-            <Setter Property="BorderThickness" Value="1,1,1,2"/>
-            <Setter Property="Padding" Value="7,2"/>
-            <Setter Property="Margin" Value="0,0,8,0"/>
-        </Style>
+        <ResourceDictionary Source="Controls.xaml"/>
     </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -71,7 +25,7 @@
                 <Path Stroke="#7EE4CA" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeEndLineCap="Round"
                       Data="M0,8 V1 H8 M16,1 H23 V8 M23,16 V23 H16 M8,23 H0 V16 M7,7 V17 H13 M11,7 H19 M15,7 V15"/>
                 <TextBlock Margin="12,0,10,0" FontSize="17" FontWeight="SemiBold" Text="LiveScreenTranslator"/>
-                <TextBlock VerticalAlignment="Center" Foreground="#99AAB8" Text="0.1.0   /   Прототип"/>
+                <TextBlock VerticalAlignment="Center" Foreground="#99AAB8" Text="Демо   /   3 готовые фразы"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource ChromeKey}" Content="&#xE921;" ToolTip="Свернуть" Click="MinimizeClick"/>

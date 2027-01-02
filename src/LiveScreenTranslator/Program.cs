@@ -13,6 +13,10 @@ internal static class Program
             return 1;
         }
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        if (args is ["--pad"])
+            return app.Run(new Reader.WritingPad());
+        if (args is not (["--door"] or ["--self-test"] or ["--self-test-monitor"]))
+            return app.Run(new Reader.ReaderWindow());
         var window = new MainWindow();
         app.MainWindow = window;
         if (args is ["--self-test"] or ["--self-test-monitor"])

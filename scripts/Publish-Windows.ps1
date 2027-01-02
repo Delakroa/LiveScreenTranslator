@@ -1,13 +1,21 @@
 #requires -Version 7.0
+param([switch] $WithEngine)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '0.1.0'
+$version = '0.2.0'
 $project = Join-Path $root 'src/LiveScreenTranslator/LiveScreenTranslator.csproj'
 $artifacts = Join-Path $root 'artifacts'
 $work = Join-Path $artifacts ([guid]::NewGuid().ToString('N'))
 $publish = Join-Path $work 'package'
+$engine = Join-Path $publish 'engine'
 $temporaryZip = Join-Path $work 'package.zip'
-$destination = Join-Path $artifacts "LiveScreenTranslator-$version-win-x64.zip"
+$suffix = if ($WithEngine) { '' } else { '-ocr-only' }
+$destination = Join-Path $artifacts "LiveScreenTranslator-$version-win-x64$suffix.zip"
+
+if (!$WithEngine) {
+    Write-Warning 'Сборка только для распознавания текста (OCR), без локального перевода. Для полной версии запустите ./scripts/Publish-Windows.ps1 -WithEngine.'
+}
 
 dotnet publish $project -c Release -r win-x64 --self-contained true `
     --artifacts-path $work --output $publish -p:Version=$version `
@@ -36,12 +44,31 @@ foreach ($lib in $dependencies.libraries.Keys) {
     }
 }
 
-# Включаем только файлы приложения, среды выполнения и документацию.
-$files = Get-ChildItem -LiteralPath $publish -File -Recurse | Where-Object {
+# До подготовки движка в каталоге этой сборки не должно быть его файлов.
+if (Test-Path -LiteralPath $engine) {
+    throw 'Каталог engine уже существует в результате dotnet publish. Проверьте состав сборки.'
+}
+$files = @(Get-ChildItem -LiteralPath $publish -File -Recurse | Where-Object {
     $_.Extension -in @('.dll', '.txt') -or $_.Name -in @(
         'LiveScreenTranslator.exe', 'createdump.exe', 'LiveScreenTranslator.deps.json',
         'LiveScreenTranslator.runtimeconfig.json', 'LICENSE', 'QUICKSTART_RU.txt'
     )
+})
+
+if ($WithEngine) {
+    # Общий кеш используется только для подготовки, в архив идёт новый пакет целиком.
+    & (Join-Path $PSScriptRoot 'Prepare-Engine.ps1') -Destination $engine
+    foreach ($required in 'python.exe', 'translate.py', 'model/model.bin', 'notices/SOURCES.txt') {
+        if (!(Test-Path -LiteralPath (Join-Path $engine $required) -PathType Leaf)) {
+            throw "В локальном движке отсутствует файл $required."
+        }
+    }
+    $files += @(Get-ChildItem -LiteralPath $engine -Recurse -Force | ForEach-Object {
+        if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "В локальном движке обнаружена ссылка $($_.Name)."
+        }
+        if (!$_.PSIsContainer) { $_ }
+    })
 }
 [string[]] $paths = $files.FullName
 [array]::Sort($paths, [StringComparer]::Ordinal)
