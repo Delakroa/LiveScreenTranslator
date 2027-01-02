@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Стоимость перевода в игре · LiveScreenTranslator</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --panel: #18242f;
+      --line: #334655;
+      --muted: #b6c8d6;
+      --mint: #85e7d4;
+      --alert: #ffcb82;
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      background: #0f171f;
+      color: #f1f7fc;
+      font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    main { max-width: 1000px; margin: auto; padding: 32px 22px }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px }
+    header strong, a { color: var(--mint) }
+    header, p, footer, small, th { font-size: 14px; color: var(--muted) }
+    h1 { margin: 12px 0 4px; font-size: clamp(24px, 4vw, 32px); line-height: 1.2 }
+    p { margin: 4px 0 18px }
+    section, table {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    form, .prices { display: grid; gap: 14px }
+    form { grid-template-columns: repeat(5, 1fr); align-items: end }
+    label { min-width: 0; font-size: 14px }
+    input {
+      display: block;
+      margin-top: 8px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #0e1923;
+      color: inherit;
+      font: 600 18px "Segoe UI", system-ui, sans-serif;
+    }
+    input:invalid { border-color: var(--alert) }
+    :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+    #volume { margin: 16px 0 0; color: var(--mint); font-weight: 600 }
+    #volume.error, #quota.error { color: var(--alert) }
+    .prices { grid-template-columns: 1fr 1fr; margin: 14px 0 }
+    table { width: 100%; border-spacing: 0; padding-block: 4px }
+    th, td { padding: 12px 0; text-align: right }
+    th { font-weight: 500 }
+    th:first-child, td:first-child { text-align: left }
+    th:first-child { font-size: 16px; font-weight: 600; color: #f1f7fc }
+    td { border-top: 1px solid var(--line); overflow-wrap: anywhere }
+    td + td, th + th { padding-left: 10px }
+    td:last-child { color: var(--mint); font-weight: 600 }
+    small { display: block; font-size: 13px }
+    #quota { margin: 6px 0 0 }
+    footer { border-top: 1px solid var(--line); padding-top: 12px }
+    footer p { margin: 0 0 8px }
+    a { text-underline-offset: 3px }
+    @media (max-width: 860px) {
+      .prices { grid-template-columns: 1fr }
+      form { grid-template-columns: repeat(3, 1fr) }
+    }
+    @media (max-width: 560px) {
+      main { padding: 18px 12px }
+      form { grid-template-columns: repeat(2, 1fr) }
+      section, table { padding-inline: 12px }
+      td, th, th:first-child { font-size: 13px }
+      small { font-size: 12px }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header><strong>LiveScreenTranslator</strong><span>Тарифы на 2 января 2027 г.</span></header>
+  <h1>Сколько стоит перевод в игре</h1>
+  <p>Укажите, сколько фраз после проверки кеша уходит в облако. Расчёт выполняется на вашем устройстве.</p>
+  <section aria-label="Параметры расчёта">
+    <form id="settings">
+      <label>Часов игры<br>в месяц
+        <input type="number" min="0" max="744" step="any" value="40" required>
+      </label>
+      <label>Новых запросов<br>в минуту
+        <input type="number" min="0" max="1000000" step="any" value="10" required>
+      </label>
+      <label>Символов<br>в оригинале
+        <input type="number" min="1" max="1000000" value="50" required>
+      </label>
+      <label>Входных токенов<br>с инструкцией
+        <input type="number" min="1" max="256000" value="100" required>
+      </label>
+      <label>Оплачиваемых<br>токенов ответа
+        <input type="number" min="1" max="1000000" value="30" required>
+      </label>
+    </form>
+    <p id="volume" role="status"></p>
+  </section>
+  <noscript>Включите JavaScript в браузере для расчёта стоимости.</noscript>
+  <div class="prices">
+    <table aria-label="Расходы в рублях">
+      <thead><tr><th>Рубли · RUB</th><th>За час</th><th>За месяц</th></tr></thead>
+      <tbody id="rub"></tbody>
+    </table>
+    <table aria-label="Расходы в долларах США">
+      <thead><tr><th>Доллары США</th><th>За час</th><th>За месяц</th></tr></thead>
+      <tbody id="usd"></tbody>
+    </table>
+    <table aria-label="Расходы в белорусских рублях">
+      <thead><tr><th>Беларусь · BYN</th><th>За час</th><th>За месяц</th></tr></thead>
+      <tbody id="byn"></tbody>
+    </table>
+    <section aria-label="Бесплатная квота">
+      <strong>Azure Translator F0</strong>
+      <small>2 млн символов в месяц бесплатно</small>
+      <p id="quota" role="status"></p>
+    </section>
+  </div>
+  <footer>
+    <p>Под каждой моделью указаны цены за миллион входных и выходных токенов. Переводчики Yandex и Azure
+      считают исходные символы. Все объёмы текста заданы на один запрос. Расчёт условный, без конвертации,
+      скидок и стоимости подписок.</p>
+    <p>Доступ зависит от страны. Для России и Беларуси доступ к OpenAI API и оформление новых подписок Azure
+      не подтверждены.</p>
+    Тарифы поставщиков · <a href="https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models">Cloud.ru</a>
+    · <a href="https://aistudio.yandex.ru/ru/docs/ai-studio/pricing">Яндекс</a>
+    · <a href="https://developers.openai.com/api/docs/pricing">OpenAI Standard Short</a>
+    · <a href="https://aiai.by/models/qwen3-6-flash">AIAI.BY до 256K токенов</a>
+    · <a href="https://azure.microsoft.com/en-us/pricing/details/translator/">Azure</a>
+  </footer>
+</main>
+<script>
+  const form = document.getElementById("settings");
+  const volume = document.getElementById("volume");
+  const quota = document.getElementById("quota");
+  const number = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 5});
+  const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 3});
+  const rows = [
+    ["rub", "GigaChat 3 Pro · Cloud.ru", 73.03, 176.39],
+    ["rub", "Alice AI LLM Flash", 100, 200],
+    ["rub", "Yandex Translate", 500.4],
+    ["usd", "GPT-6 Luna", 0.1, 0.5],
+    ["usd", "GPT-6.2 Sol", 2, 10],
+    ["usd", "GPT-6.3 Astra", 8, 40],
+    ["byn", "Qwen3.6 Flash · AIAI.BY", 2.59661, 15.5797]
+  ].map(([currency, name, input, output]) => {
+    const row = document.getElementById(currency).insertRow();
+    const title = row.insertCell();
+    title.textContent = name;
+    const unit = {rub: "₽", usd: "$", byn: "BYN"}[currency];
+    const rate = document.createElement("small");
+    rate.textContent = output === undefined
+      ? `${number.format(input)} ${unit} за млн символов`
+      : `${number.format(input)} / ${number.format(output)} ${unit}`;
+    title.append(rate);
+    return {input, output, hourly: row.insertCell(), monthly: row.insertCell()};
+  });
+
+  function amount(value) {
+    return value > 0 && value < 0.001 ? "< 0,001" : money.format(value);
+  }
+
+  function update() {
+    const valid = form.checkValidity();
+    volume.classList.toggle("error", !valid);
+    if (!valid) {
+      volume.textContent = "Проверьте выделенные поля. Для объёма текста нужны целые положительные числа.";
+      quota.textContent = "";
+      for (const row of rows) row.hourly.textContent = row.monthly.textContent = "—";
+      return;
+    }
+    const [hours, perMinute, length, tokensIn, tokensOut] = Array.from(form.elements, el => el.valueAsNumber);
+    const requests = perMinute * 60;
+    const monthly = requests * hours;
+    const characters = monthly * length;
+    volume.textContent = `За месяц · запросов ${number.format(monthly)} · символов ${number.format(characters)}`;
+    for (const row of rows) {
+      const cost = (row.output === undefined
+        ? length * row.input
+        : tokensIn * row.input + tokensOut * row.output) / 1_000_000;
+      row.hourly.textContent = amount(cost * requests);
+      row.monthly.textContent = amount(cost * monthly);
+    }
+    const left = 2_000_000 - characters;
+    quota.classList.toggle("error", left < 0);
+    quota.textContent = left < 0
+      ? `Месячный лимит превышен на ${number.format(-left)} симв. Бесплатной квоты не хватит.`
+      : `Расход в пределах квоты. Остаток за месяц — ${number.format(left)} симв.`;
+  }
+  form.addEventListener("input", update);
+  update();
+</script>
+</body>
+</html>
