@@ -71,6 +71,7 @@ internal static class Program
         DialogueFallbackChecks.Verify();
         ParagraphChecks.Verify();
         TranslationGuardChecks.Verify();
+        OverlayGeometryChecks.Verify();
         ControlPromptChecks.Verify();
         VerifyHeight();
     }
@@ -111,8 +112,7 @@ internal static class Program
         Check(GameGlossary.Lookup("Run to the river.") == null, "dialogue stays with the model");
         Check(GameGlossary.Lookup("Run / river") == null, "unknown half");
         Check(GameGlossary.Lookup("Attack 12") == null, "number must not be dropped");
-        Check(ReadingSession.IsSameFrame([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], 1, 1), "ignore pool padding");
-        Check(!ReadingSession.IsSameFrame([1, 2, 3, 4], [1, 2, 4, 4], 1, 1), "changed pixel");
+        FrameOcrChecks.Verify();
 
         var viewport = new Int32Rect(0, 0, 2560, 1440);
         Check(ReaderOverlay.Clip(new(-1, -31, 2562, 1472), viewport) == viewport, "client fits");

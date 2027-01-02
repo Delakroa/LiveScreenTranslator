@@ -7,6 +7,12 @@ internal sealed partial record ControlPrompt(string Command, string Action, stri
 {
     private const string Button = @"\[[A-Za-z0-9][A-Za-z0-9 +_-]{0,20}\]";
 
+    // У отдельной кнопки нет действия для перевода. Оставляем её на месте даже без словаря.
+    [GeneratedRegex(@"\A" + Button + @"(?: *\+ *" + Button + @")*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Keys();
+
+    internal static bool IsBinding(string text) => text.Length is >= 3 and <= 240 && text[0] == '[' && Keys().IsMatch(text);
+
     [GeneratedRegex(@"^(?:while holding (?<held>" + Button + @"),? )?" +
         @"(?<verb>press and hold|press|hold|tap|release) (?<key>" + Button + @"(?: *\+ *" + Button + @")*)" +
         @"(?<twice> twice)?(?: to (?<action>[a-z][a-z0-9 ',’\-]*))?(?<end>[.!]?)$",

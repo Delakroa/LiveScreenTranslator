@@ -52,6 +52,21 @@ internal static class CloudSceneChecks
             Check(!moved.Pending && moved.Rows.Any(r => r.FromCloud && r.Translation == translation),
                 "lost cached dialogue on movement");
 
+            // Последняя правка в абзаце должна дойти до перевода и без следующего изменения кадра.
+            line.Text = first.Replace("river", "rider");
+            var edit = await receiver.ExpectAsync(line.Text.Replace('\n', ' '));
+            scene.WindowState = WindowState.Minimized;
+            var paused = await NextAsync(r => r.CapturePaused);
+            Check(!paused.Pending && paused.Lines.Length == 0 && paused.Rows.Length == 0 &&
+                edit.Token.IsCancellationRequested, "pending request or text on pause");
+            edit.Answer.SetResult(Late);
+            line.Text = first;
+            scene.WindowState = WindowState.Normal;
+            var resumed = await NextAsync(r => !r.CapturePaused && r.Rows.Length == 2);
+            Check(!resumed.Pending && resumed.Rows.Any(r => r.FromCloud && r.Translation == translation) &&
+                !receiver.Requests.Reader.TryPeek(out _), "stale or repeated request after pause");
+            Console.WriteLine("OK static paragraph edit, cloud cancellation on pause and fresh frame on resume");
+
             // Последняя строка сама подходит для облака. Повторный разбор запросил бы её отдельно.
             const string tail = "hurry up.";
             const string shortText = "We have to " + tail;

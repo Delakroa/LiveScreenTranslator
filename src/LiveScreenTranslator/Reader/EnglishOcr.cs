@@ -1,4 +1,7 @@
 using System.Buffers;
+using System.Numerics;
+using Vector = System.Numerics.Vector;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Windows;
@@ -24,20 +27,30 @@ internal sealed class EnglishOcr
             ?? throw new InvalidOperationException("Установите компонент распознавания текста для английского языка в настройках Windows.");
     }
 
-    internal async Task<IReadOnlyList<OcrLine>> ReadAsync(
+    internal Task<IReadOnlyList<OcrLine>> ReadAsync(
         byte[] bgra, int width, int height, CancellationToken token, bool quiet = false)
     {
         token.ThrowIfCancellationRequested();
         if (width <= 0 || height <= 0 || bgra.Length < checked(width * height * 4))
             throw new ArgumentException("Некорректный размер кадра BGRA.", nameof(bgra));
+        return ReadRowsAsync(bgra, width, height, new OcrBand(0, height), token, quiet,
+            HasLightParagraph(bgra, width, height));
+    }
 
-        using var bitmap = Prepare(bgra, width, height, quiet);
+    internal static double Scale(int width, int height) =>
+        Math.Min((double)OcrEngine.MaxImageDimension / Math.Max(width, height), width <= 1280 && height <= 800 ? 2 : 1);
+
+    internal async Task<IReadOnlyList<OcrLine>> ReadRowsAsync(byte[] bgra, int width, int height,
+        OcrBand band, CancellationToken token, bool quiet, bool lightText)
+    {
+        token.ThrowIfCancellationRequested();
+        using var bitmap = Prepare(bgra, width, height, band, quiet, lightText);
         token.ThrowIfCancellationRequested();
         var result = await _engine.RecognizeAsync(bitmap).AsTask(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
 
         // Windows возвращает прямоугольники слов в масштабе переданного изображения.
-        double sx = (double)width / bitmap.PixelWidth, sy = (double)height / bitmap.PixelHeight;
+        double sx = (double)width / bitmap.PixelWidth, sy = (double)band.Height / bitmap.PixelHeight;
         var lines = new List<OcrLine>();
         foreach (var line in result.Lines)
         {
@@ -47,7 +60,7 @@ internal sealed class EnglishOcr
             foreach (var word in line.Words)
             {
                 var r = word.BoundingRect;
-                var box = new Rect(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy);
+                var box = new Rect(r.X * sx, band.Top + r.Y * sy, r.Width * sx, r.Height * sy);
                 if (box.Width <= 0 || box.Height <= 0 || word.Text.Length == 0)
                     continue;
 
@@ -66,8 +79,8 @@ internal sealed class EnglishOcr
             void Finish()
             {
                 string value = text.ToString().Trim();
-                // Отдельные клавиши и кнопки окон сохраняем как есть.
-                if (value.Count(char.IsAsciiLetter) >= 2)
+                // Отдельные клавиши в скобках показываем в таблице, одиночный шум отбрасываем.
+                if (value.Count(char.IsAsciiLetter) >= 2 || ControlPrompt.IsBinding(value))
                 {
                     int x = Math.Max(0, (int)Math.Floor(bounds.Left));
                     int y = Math.Max(0, (int)Math.Floor(bounds.Top));
@@ -134,35 +147,52 @@ internal sealed class EnglishOcr
         }
     }
 
-    private static SoftwareBitmap Prepare(byte[] bgra, int width, int height, bool quiet)
+    private static SoftwareBitmap Prepare(byte[] bgra, int width, int height, OcrBand band, bool quiet, bool lightText)
     {
-        // Увеличиваем мелкий текст в небольших окнах, не раздувая кадры целого монитора.
-        double limit = (double)OcrEngine.MaxImageDimension / Math.Max(width, height);
-        double scale = Math.Min(limit, width <= 1280 && height <= 800 ? 2 : 1);
-        if (scale == 1)
+        // Масштаб и фильтр определяются по полному кадру, независимо от высоты изменившейся полосы.
+        double scale = Scale(width, height);
+        int offset = checked(band.Top * width * 4);
+        int size = checked(width * band.Height);
+        if (scale == 1 && !quiet && !lightText)
+            return SoftwareBitmap.CreateCopyFromBuffer(bgra.AsBuffer(offset, size * 4),
+                BitmapPixelFormat.Bgra8, width, band.Height, BitmapAlphaMode.Ignore);
+
+        // На обычных подсказках лучше сохраняются скобки, если сначала увеличить цветной кадр.
+        // При изменении масштаба всегда обрабатывается полное изображение.
+        if (scale != 1 && !lightText)
         {
-            bool lightText = HasLightParagraph(bgra, width, height);
-            if (quiet || lightText)
-                return Grayscale(bgra, width, height, lightText);
-            return SoftwareBitmap.CreateCopyFromBuffer(bgra.AsBuffer(0, width * height * 4),
-                BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Ignore);
+            var color = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
+            return Resize(color, scale);
         }
 
-        var source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
-        var scaled = new TransformedBitmap(source, new ScaleTransform(scale, scale));
-        var gray = new FormatConvertedBitmap(scaled, PixelFormats.Gray8, null, 0);
-        int size = checked(gray.PixelWidth * gray.PixelHeight);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+        var buffer = ArrayPool<byte>.Shared.Rent(size);
         try
         {
-            gray.CopyPixels(buffer, gray.PixelWidth, 0);
-            return SoftwareBitmap.CreateCopyFromBuffer(buffer.AsBuffer(0, size),
-                BitmapPixelFormat.Gray8, gray.PixelWidth, gray.PixelHeight, BitmapAlphaMode.Ignore);
+            ConvertGray(bgra.AsSpan(offset, size * 4), buffer.AsSpan(0, size), lightText);
+            if (scale == 1)
+                return SoftwareBitmap.CreateCopyFromBuffer(buffer.AsBuffer(0, size),
+                    BitmapPixelFormat.Gray8, width, band.Height, BitmapAlphaMode.Ignore);
+
+            var source = BitmapSource.Create(width, band.Height, 96, 96, PixelFormats.Gray8, null, buffer, width);
+            return Resize(source, scale);
         }
-        finally
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+    }
+
+    private static SoftwareBitmap Resize(BitmapSource source, double scale)
+    {
+        BitmapSource scaled = new TransformedBitmap(source, new ScaleTransform(scale, scale));
+        if (scaled.Format != PixelFormats.Gray8)
+            scaled = new FormatConvertedBitmap(scaled, PixelFormats.Gray8, null, 0);
+        int count = checked(scaled.PixelWidth * scaled.PixelHeight);
+        var resized = ArrayPool<byte>.Shared.Rent(count);
+        try
         {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            scaled.CopyPixels(resized, scaled.PixelWidth, 0);
+            return SoftwareBitmap.CreateCopyFromBuffer(resized.AsBuffer(0, count),
+                BitmapPixelFormat.Gray8, scaled.PixelWidth, scaled.PixelHeight, BitmapAlphaMode.Ignore);
         }
+        finally { ArrayPool<byte>.Shared.Return(resized, clearArray: true); }
     }
 
     // На тёмных страницах цветная анимация под текстом может скрыть от OCR
@@ -198,24 +228,41 @@ internal sealed class EnglishOcr
         return bands >= 3;
     }
 
-    private static SoftwareBitmap Grayscale(byte[] pixels, int width, int height, bool lightText)
+    internal static void ConvertGray(ReadOnlySpan<byte> pixels, Span<byte> gray, bool lightText)
     {
-        int size = checked(width * height);
-        var buffer = ArrayPool<byte>.Shared.Rent(size);
-        try
+        int j = 0;
+        if (Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
-            for (int j = 0; j < size; j++)
+            var colors = MemoryMarshal.Cast<byte, uint>(pixels);
+            int step = Vector<uint>.Count;
+            for (; j <= gray.Length - Vector<byte>.Count; j += Vector<byte>.Count)
             {
-                int i = j * 4;
-                // У светлых букв яркие все три канала. Отсеиваем насыщенные цвета
-                // и оставляем плавные края букв. Исходный кадр для подложки не меняем.
-                buffer[j] = lightText
-                    ? (byte)Math.Clamp(128 + 4 * (Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2])) - 148), 0, 255)
-                    : (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
+                var a = Intensity(new(colors.Slice(j, step)), lightText);
+                var b = Intensity(new(colors.Slice(j + step, step)), lightText);
+                var c = Intensity(new(colors.Slice(j + 2 * step, step)), lightText);
+                var d = Intensity(new(colors.Slice(j + 3 * step, step)), lightText);
+                Vector.Narrow(Vector.Narrow(a, b), Vector.Narrow(c, d)).CopyTo(gray[j..]);
             }
-            return SoftwareBitmap.CreateCopyFromBuffer(buffer.AsBuffer(0, size),
-                BitmapPixelFormat.Gray8, width, height, BitmapAlphaMode.Ignore);
         }
-        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+        for (; j < gray.Length; j++)
+        {
+            int i = j * 4;
+            gray[j] = lightText
+                ? (byte)Math.Clamp(4 * (Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2])) - 116), 0, 255)
+                : (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
+        }
+
+        static Vector<uint> Intensity(Vector<uint> v, bool light)
+        {
+            var mask = new Vector<uint>(255);
+            var b = v & mask;
+            var g = (v >> 8) & mask;
+            var r = (v >> 16) & mask;
+            if (!light) return (b + g + g + r) >> 2;
+            // У светлых букв яркие все три канала. Отсеиваем насыщенные цвета под ними.
+            var min = Vector.Min(b, Vector.Min(g, r));
+            var floor = new Vector<uint>(116);
+            return Vector.Min((Vector.Max(min, floor) - floor) << 2, mask);
+        }
     }
 }
