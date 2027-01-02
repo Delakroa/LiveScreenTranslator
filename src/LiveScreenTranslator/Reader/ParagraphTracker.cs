@@ -16,7 +16,7 @@ internal sealed class ParagraphTracker
         for (int i = 0; i < result.Length; i++)
         {
             var line = result[i];
-            if (line.Text.Length < 16 || !line.Text.EndsWith("] V", StringComparison.Ordinal)) continue;
+            if (line.Text.Length < 5 || !line.Text.EndsWith("] V", StringComparison.Ordinal)) continue;
             if (Find(line, Height(line)) is not { Line: var old } ||
                 !old.Text.EndsWith('.') || Math.Abs(line.Bounds.Width - old.Bounds.Width) > 1.5 * old.InkHeight ||
                 !line.Text.AsSpan(0, line.Text.Length - 3).SequenceEqual(old.Text.AsSpan(0, old.Text.Length - 1)))
@@ -50,15 +50,11 @@ internal sealed class ParagraphTracker
                     lines[j].Text.Contains(' ') && lines[j].Bounds.Width >= 7 * Height(lines[j]))) continue;
 
             int height = rows.Select(j => Height(lines[j])).Order().ElementAt((rows.Count - 1) / 2);
-            int right = rows.Max(j => lines[j].Bounds.X + lines[j].Bounds.Width);
             var matches = rows.Select(j => Find(lines[j], height)).ToArray();
             var prior = matches.FirstOrDefault(m => m != null)?.Line;
-            if (prior != null)
-            {
-                height = prior.InkHeight;
-                if (right < prior.ColumnRight && prior.ColumnRight - right <= height)
-                    right = prior.ColumnRight;
-            }
+            if (prior != null) height = prior.InkHeight;
+            int right = 0;
+            int start = next.Count;
             for (int n = 0; n < rows.Count; n++)
             {
                 int index = rows[n];
@@ -67,14 +63,9 @@ internal sealed class ParagraphTracker
                 var box = line.Bounds;
                 string text = line.Text;
                 // Мигающий треугольник продолжения после точки иногда читается как отдельная V.
-                // Убираем только одиночную метку в конце последней строки длинного абзаца.
-                bool last = n == rows.Count - 1 && text.Length >= 16;
-                if (last && text[^2] == ' ' && text[^3] is '.' or '!' or '?' or ':' &&
-                    text[^1] is 'V' or 'v' or '▽' or '▼')
-                {
-                    text = text[..^2];
-                    if (text.EndsWith(':')) text = text[..^1] + ".";
-                }
+                // Последней строкой абзаца часто оказывается одно короткое слово.
+                bool last = n == rows.Count - 1;
+                if (last) text = RemoveMarker(text);
                 string? pending = null;
                 if (matches[n] is Slot slot)
                 {
@@ -96,12 +87,34 @@ internal sealed class ParagraphTracker
                     if (text == old.Text && Math.Abs(box.Width - anchor.Width) <= height * 1.5)
                         box = anchor;
                 }
-                result[index] = new OcrLine(text, box, height, right);
+                right = Math.Max(right, box.X + box.Width);
+                result[index] = new OcrLine(text, box, height);
                 next.Add(new Slot(result[index], pending));
+            }
+            // Считаем ширину по закреплённым рамкам. Мигающая метка в конце
+            // самой длинной строки не должна растягивать буквы во всём абзаце.
+            if (prior != null && right < prior.ColumnRight && prior.ColumnRight - right <= height)
+                right = prior.ColumnRight;
+            for (int n = 0; n < rows.Count; n++)
+            {
+                var line = result[rows[n]] with { ColumnRight = right };
+                result[rows[n]] = line;
+                next[start + n] = next[start + n] with { Line = line };
             }
         }
         _slots = next;
         return result;
+    }
+
+    private static string RemoveMarker(string text)
+    {
+        if (text.Length < 5 || text[^2] != ' ' || text[^1] is not ('V' or 'v' or '▽' or '▼'))
+            return text;
+        var ending = text.AsSpan(0, text.Length - 2).TrimEnd("\"”’'".AsSpan());
+        if (ending.Length < 3 || !char.IsAsciiLetter(ending[^2]) && ending[^2] is not ('.' or '!' or '?')) return text;
+        if (ending[^1] is '.' or '!' or '?') return text[..^2];
+        if (text.Length >= 16 && text[^3] == ':') return text[..^3] + ".";
+        return text;
     }
 
     private Slot? Find(OcrLine line, int height) => _slots.FirstOrDefault(s =>

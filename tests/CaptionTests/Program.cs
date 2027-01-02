@@ -66,6 +66,8 @@ internal static class Program
         Console.WriteLine($"PASS: {checks.Length} translation checks");
         VerifyPresentation();
         DialogueChecks.Verify();
+        DialogueEnglishChecks.Verify();
+        CharacterNameChecks.Verify();
         DialogueFallbackChecks.Verify();
         ParagraphChecks.Verify();
         TranslationGuardChecks.Verify();

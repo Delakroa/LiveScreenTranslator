@@ -71,7 +71,8 @@ internal static class DialogueGrouping
 
         string head = previous.Text.TrimEnd();
         string tail = next.Text.Trim();
-        if (head.Length == 0 || !char.IsAsciiLetterOrDigit(head[^1]) && head[^1] != ',' ||
+        if (head.Length == 0 || !char.IsAsciiLetterOrDigit(head[^1]) && head[^1] != ',' &&
+            !DialogueEnglish.EndsInClippedVerb(head) ||
             tail.Length == 0 || IsLabel(paragraph && tail.Length >= 16 ? tail.TrimEnd(':') : tail))
             return false;
 

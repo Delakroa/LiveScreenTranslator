@@ -38,6 +38,8 @@ internal static class DialogueChecks
         Check("title", [Row("Guard of the Gate", 100), second], 1, 1);
         Check("separate sentences", [Row("We came too late.", 100), second], 1, 1);
         Check("quoted sentence", [Row("He said, “We should go.”", 100), second], 1, 1);
+        Check("spoken ending", [Row("Why are you waitin’", 100), Row("by the river?", 129)], 2);
+        Check("ending quote", [Row("I saw the sign ‘cabin’", 100), second], 1, 1);
         Check("next speaker", [first, Row("Iris is waiting.", 130)], 1, 1);
         Check("button", [Row("Hold [E] to open", 100), second], 1, 1);
         Check("choice", [first, Row("2. take the ferry", 130)], 1, 1);
