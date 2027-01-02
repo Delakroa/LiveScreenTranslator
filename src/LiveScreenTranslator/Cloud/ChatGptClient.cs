@@ -60,7 +60,7 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
     }
 
     public async Task<string> TranslateAsync(string model, string english, CancellationToken token,
-        string? narratorGender = null)
+        string? narratorGender = null, Func<bool>? canSend = null)
     {
         if (string.IsNullOrWhiteSpace(model) || model.Length > 256 ||
             string.IsNullOrWhiteSpace(english) || english.Length > 2048)
@@ -83,7 +83,8 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
         bool useEffort = effort != null && !_omitReasoning.ContainsKey(model);
         if (useEffort) body["reasoning"] = new { effort };
         var request = new HttpRequestMessage(HttpMethod.Post, "responses") { Content = JsonContent.Create(body) };
-        var text = await SendAsync(request, ReadTranslationAsync, token, useEffort ? model : null).ConfigureAwait(false);
+        var text = await SendAsync(request, ReadTranslationAsync, token, useEffort ? model : null, canSend)
+            .ConfigureAwait(false);
         string result = ReadingSession.CheckTranslation(english, text);
         if (result.Length == 0)
             throw new CloudException(CloudFailure.Invalid, "Перевод ChatGPT не прошёл проверку.");
@@ -91,7 +92,7 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
     }
 
     private async Task<T> SendAsync<T>(HttpRequestMessage request, Func<HttpContent, CancellationToken, Task<T>> read,
-        CancellationToken token, string? effortModel = null)
+        CancellationToken token, string? effortModel = null, Func<bool>? canSend = null)
     {
         using var message = request;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -105,6 +106,10 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
             if (string.IsNullOrWhiteSpace(access))
                 throw Failure(401, null);
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            // Обновление токена могло занять несколько секунд. Ещё раз проверяем окно перед отправкой.
+            if (canSend?.Invoke() == false)
+                throw new CloudException(CloudFailure.Invalid, "Отправка текста отменена.");
+            ct.ThrowIfCancellationRequested();
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)

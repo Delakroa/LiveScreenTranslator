@@ -7,7 +7,7 @@ namespace LiveScreenTranslator.Reader;
 internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt,
     bool FromCloud = false);
 internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs,
-    string? CloudNotice = null, long PadStamp = 0)
+    string? CloudNotice = null, long PadStamp = 0, bool CloudDisabled = false, string? LocalNotice = null)
 {
     internal WritingState PadState => WritingPad.StateOf(PadStamp);
 }
@@ -28,7 +28,10 @@ internal sealed class ReadingSession : IDisposable
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly HashSet<string> _fromCloud = new(StringComparer.Ordinal);
     private readonly DialogueCloud? _cloud;
+    internal bool HasCloud => _cloud != null;
     private readonly string? _enginePath;
+    private bool _localUnavailable;
+    private string? _localNotice;
     private readonly bool _quiet;
     private bool _glossary, _joinDialogues;
     private TextBlockGroup[] _sourceGroups = [];
@@ -62,6 +65,8 @@ internal sealed class ReadingSession : IDisposable
 
     private void Enqueue(CapturedFrame frame)
     {
+        // Если окно переименовали во время захвата, возврат заголовка к концу OCR не разрешает отправку.
+        _cloud?.CheckWindow();
         if (!_frames.Writer.TryWrite(frame))
             frame.Dispose();
     }
@@ -71,13 +76,28 @@ internal sealed class ReadingSession : IDisposable
         var token = _stop.Token;
         try
         {
-            await Task.WhenAll(ObserveAsync(token), TranslateAsync(token));
+            await Task.WhenAll(ObserveAsync(token), TranslateAsync(token), WatchConsentAsync(token));
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
             while (_frames.Reader.TryRead(out var frame))
                 frame.Dispose();
             _stop.Dispose();
+        }
+    }
+
+    // У статичного окна может долго не быть кадров. Не ждём следующего OCR для отмены запросов.
+    private async Task WatchConsentAsync(CancellationToken token)
+    {
+        if (_cloud == null) return;
+        while (_cloud.CheckWindow())
+            await Task.Delay(200, token);
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _cloud.Disabled) return;
+            PreparePlans();
+            Publish();
         }
     }
 
@@ -192,17 +212,22 @@ internal sealed class ReadingSession : IDisposable
 
     private void PreparePlans()
     {
-        _groups = DialogueFallback.Expand(_sourceGroups, _cache);
+        _groups = DialogueFallback.Expand(_sourceGroups, _cache, _fromCloud);
         _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
         if (_enginePath == null || Volatile.Read(ref _disposed) != 0) return;
-        _cloud?.Update(_plans.Where(NeedsModel), _padStamp, _glossary ? _names.NarratorGender : null);
-        if (_plans.Any(NeedsLocal)) _changes.Writer.TryWrite(true);
+        // При повторном разборе группы её фрагменты обрабатываются только на ПК.
+        _cloud?.Update(_plans.Where((p, i) => !_groups[i].IsFallback && NeedsModel(p)),
+            _padStamp, _glossary ? _names.NarratorGender : null);
+        if (!_localUnavailable && _plans.Any(NeedsLocal)) _changes.Writer.TryWrite(true);
     }
 
     private bool NeedsModel(TranslationPlan plan) =>
         plan.Term == null && !_cache.ContainsKey(plan.ModelText);
 
     private bool NeedsLocal(TranslationPlan plan) => NeedsModel(plan) && _cloud?.Pending(plan.ModelText) != true;
+
+    private bool Waiting(TranslationPlan plan) => NeedsModel(plan) &&
+        (!_localUnavailable || _cloud?.Pending(plan.ModelText) == true);
 
     // Вызывается под _gate. В случае ошибки тот же план забирает локальный движок.
     private void CompleteCloud(string text, string answer)
@@ -235,7 +260,23 @@ internal sealed class ReadingSession : IDisposable
     {
         if (_enginePath is null)
             return;
-        try
+        await LocalModel.RunWithRecoveryAsync(RunWorkerAsync, ReportFailure, token);
+
+        void ReportFailure(bool retry)
+        {
+            lock (_gate)
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                _localUnavailable = !retry;
+                _localNotice = retry ? "Перезапускаю локальный переводчик…"
+                    : "Локальный перевод недоступен. Распознавание продолжается. Проверьте папку engine и Visual C++ Redistributable x64.";
+                // Сигнал для неподвижного кадра уже мог быть прочитан упавшим процессом.
+                if (retry) _changes.Writer.TryWrite(true);
+                Publish();
+            }
+        }
+
+        async Task RunWorkerAsync()
         {
             // В гибридном режиме загружаем движок параллельно с захватом.
             // Тогда после тайм-аута не приходится ещё и запускать Python.
@@ -243,6 +284,14 @@ internal sealed class ReadingSession : IDisposable
             token.ThrowIfCancellationRequested();
             using var model = new LocalModel(_enginePath, _quiet);
             await model.WaitAsync(token);
+            lock (_gate)
+            {
+                if (_localNotice != null)
+                {
+                    _localNotice = null;
+                    Publish();
+                }
+            }
             await foreach (var change in _changes.Reader.ReadAllAsync(token))
             {
                 while (!token.IsCancellationRequested)
@@ -300,10 +349,6 @@ internal sealed class ReadingSession : IDisposable
                 }
             }
         }
-        catch (Exception)
-        {
-            Fail("Не удалось выполнить локальный перевод. Проверьте папку engine и Visual C++ Redistributable x64.");
-        }
     }
 
     internal static string CheckTranslation(string original, string translation)
@@ -318,9 +363,9 @@ internal sealed class ReadingSession : IDisposable
     // Оба потока публикуют под одной блокировкой. Получатель ставит снимок в очередь UI.
     private void Publish()
     {
-        if (_stop.IsCancellationRequested)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
-        bool pending = _enginePath != null && _plans.Any(NeedsModel);
+        bool pending = _enginePath != null && _plans.Any(Waiting);
         var rows = new List<Readout>(_groups.Length);
         var lines = new List<TranslatedLine>(_lines.Count);
         var nextPreview = new DialoguePreview();
@@ -336,7 +381,7 @@ internal sealed class ReadingSession : IDisposable
                 plan.Term == null && _fromCloud.Contains(plan.ModelText)));
             var parts = DialogueLayout.Split(translation, group.Lines);
             if (_joinDialogues && _enginePath != null)
-                nextPreview.Track(_preview, group, parts, NeedsModel(plan));
+                nextPreview.Track(_preview, group, parts, Waiting(plan));
             // Если одна фраза короче числа строк, закрываем остаток оригинала тем же фоном.
             for (int i = 0; i < group.Lines.Length; i++)
             {
@@ -347,17 +392,15 @@ internal sealed class ReadingSession : IDisposable
         }
         _preview = nextPreview;
         _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
-            (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds, _cloud?.Notice, _padStamp));
+            (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds, _cloud?.Notice, _padStamp,
+            _cloud?.Disabled == true, _localNotice));
     }
 
-    private void Fail(string message)
-    {
-        if (Volatile.Read(ref _disposed) == 0)
-            _onError(message);
-        Dispose();
-    }
+    private void Fail(string message) => Stop(message);
 
-    public void Dispose()
+    public void Dispose() => Stop(null);
+
+    private void Stop(string? error)
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
@@ -367,6 +410,7 @@ internal sealed class ReadingSession : IDisposable
         _stop.Cancel();
         _frames.Writer.TryComplete();
         _changes.Writer.TryComplete();
+        if (error != null) _onError(error);
     }
 }
 
@@ -374,18 +418,20 @@ internal static class DialogueFallback
 {
     // В кеше хранятся уже проверенные ответы. Отсутствие ключа означает ожидание,
     // а пустое значение — что модель не вернула пригодного перевода.
-    internal static TextBlockGroup[] Expand(TextBlockGroup[] groups, IReadOnlyDictionary<string, string> cache)
+    internal static TextBlockGroup[] Expand(TextBlockGroup[] groups, IReadOnlyDictionary<string, string> cache,
+        IReadOnlySet<string>? acceptedCloud = null)
     {
         List<TextBlockGroup>? expanded = null;
         for (int i = 0; i < groups.Length; i++)
         {
             var group = groups[i];
-            if (group.Lines.Length > 1 && cache.TryGetValue(group.Text, out var answer) &&
+            if (group.Lines.Length > 1 && acceptedCloud?.Contains(group.Text) != true &&
+                cache.TryGetValue(group.Text, out var answer) &&
                 NeedsSeparateLines(group, answer))
             {
                 expanded ??= [.. groups.Take(i)];
                 foreach (var line in group.Lines)
-                    expanded.Add(new TextBlockGroup(line.Text, [line]));
+                    expanded.Add(new TextBlockGroup(line.Text, [line], IsFallback: true));
             }
             else
                 expanded?.Add(group);

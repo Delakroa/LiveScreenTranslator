@@ -25,12 +25,15 @@ def main():
     print("READY", flush=True)
 
     for line in sys.stdin:
-        translations = []
         try:
             texts = json.loads(line)
             if not isinstance(texts, list) or not all(isinstance(s, str) for s in texts):
                 raise ValueError("Expected an array of strings")
+        except (ValueError, TypeError, RecursionError):
+            print("[]", flush=True)
+            continue
 
+        try:
             # Empty results tell the overlay to keep the corresponding original visible.
             translations = [""] * len(texts)
             indices, batch = [], []
@@ -52,11 +55,11 @@ def main():
                     tokens = result.hypotheses[0]
                     if len(tokens) < 128:
                         translations[index] = target.decode(tokens)
-        except (ValueError, RuntimeError, TypeError, RecursionError):
-            # Neither the source line nor any model exception should reach the logs.
-            pass
+        except Exception:
+            # EOF tells the parent to restart the worker. Never print the input or engine error.
+            return 1
         print(json.dumps(translations, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

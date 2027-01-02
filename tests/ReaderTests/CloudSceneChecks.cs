@@ -19,8 +19,8 @@ internal static class CloudSceneChecks
         const string first = "We have to cross the bridge\nbefore the river freezes.";
         const string translation = "Нам надо перейти мост, пока река не замёрзла.";
         var line = Label(first, 30);
-        var scene = Scene(line, Label("Choose Character", 150));
-        var other = Scene(Label("The treasure is under the stairs.", 30));
+        var scene = Scene("Dialogue test", line, Label("Choose Character", 150));
+        var other = Scene("Other test", Label("The treasure is under the stairs.", 30));
         other.Height = 100;
         other.Top = scene.Top + scene.Height + 8;
         try
@@ -28,12 +28,14 @@ internal static class CloudSceneChecks
             other.Show();
             scene.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            var source = Source.Window(Desktop.Handle(scene), "Test window");
+            var source = Source.Window(Desktop.Handle(scene), scene.Title);
+            Check(source.HasSameCaption(), "wrong test window title");
             var receiver = new Receiver();
             var results = Channel.CreateUnbounded<Reading>();
-            using var session = new ReadingSession(source, engine, r => results.Writer.TryWrite(r),
+            ReadingSession Start(CloudConsent consent, string? location = null) => new(source, location ?? engine, r => results.Writer.TryWrite(r),
                 error => results.Writer.TryComplete(new InvalidOperationException(error)),
-                glossary: true, cloud: new CloudConsent(source, receiver, "test-model"));
+                glossary: true, cloud: consent);
+            using var session = Start(new CloudConsent(source, receiver, "test-model"));
 
             var initial = await NextAsync(r => r.Rows.Length == 2);
             Check(initial.Pending && initial.Rows.Any(r => r.FromGlossary && !r.FromCloud &&
@@ -49,6 +51,21 @@ internal static class CloudSceneChecks
                 r.Lines[0].Bounds.X > translated.Lines[0].Bounds.X + 40);
             Check(!moved.Pending && moved.Rows.Any(r => r.FromCloud && r.Translation == translation),
                 "lost cached dialogue on movement");
+
+            // Последняя строка сама подходит для облака. Повторный разбор запросил бы её отдельно.
+            const string tail = "hurry up.";
+            const string shortText = "We have to " + tail;
+            Check(DialogueCloud.IsDialogue(TranslationPlan.Create(tail, true)), "test tail cannot trigger a request");
+            line.Text = "We have to\n" + tail;
+            var shortRequest = await receiver.ExpectAsync(shortText);
+            shortRequest.Answer.SetResult("Поспешим.");
+            var concise = await NextAsync(r => !r.Pending &&
+                r.Rows.Any(row => row.Original == shortText || row.Original == tail));
+            CheckConcise(concise);
+            Canvas.SetLeft(line, 32);
+            CheckConcise(await NextAsync(r => r.Lines.Length == 3 &&
+                r.Lines[0].Bounds.X < concise.Lines[0].Bounds.X - 40));
+            Check(!receiver.Requests.Reader.TryPeek(out _), "repeated short translation or separate tail request");
 
             line.Text = "We need to cross the river.";
             var invalid = await receiver.ExpectAsync(line.Text);
@@ -72,7 +89,60 @@ internal static class CloudSceneChecks
             while (results.Reader.TryRead(out var result))
                 CheckCurrent(result);
             Check(!receiver.Requests.Reader.TryPeek(out _), "unexpected extra request");
-            Console.WriteLine("OK window-only dialogue, local command, cache, model fallback, late replies and stop");
+
+            var consent = new CloudConsent(source, receiver, "test-model");
+            using var titleSession = Start(consent);
+            var inFlight = await receiver.ExpectAsync(line.Text);
+            scene.Title = "Different document";
+            Check(source.IsAlive && !source.HasSameCaption(), "window was not renamed in place");
+            inFlight.Answer.SetResult(Late);
+            await ExpectLocalAsync(line.Text);
+            line.Text = "We can see the river.";
+            await ExpectLocalAsync(line.Text);
+            scene.Title = source.Caption;
+            Check(source.HasSameCaption() && !consent.Allows(source), "restoring title restored consent");
+            line.Text = "The sun is rising.";
+            await ExpectLocalAsync(line.Text);
+            titleSession.Dispose();
+
+            // Движок не может стартовать. Распознавание, словарь и ранее разрешённые диалоги продолжают работать.
+            string missing = System.IO.Path.Combine(engine, Guid.NewGuid().ToString("N"));
+            using var broken = Start(new CloudConsent(source, receiver, "test-model"), missing);
+            var dialogue = await receiver.ExpectAsync(line.Text);
+            dialogue.Answer.SetResult("Солнце встаёт.");
+            await NextAsync(r => !r.Pending && r.LocalNotice != null &&
+                r.Rows.Any(row => row.FromCloud && row.Translation == "Солнце встаёт."));
+            line.Text = "Search the empty room";
+            var degraded = await NextAsync(r => !r.Pending && r.LocalNotice != null &&
+                r.Rows.Any(row => row.Original == line.Text && row.Translation.Length == 0));
+            Check(degraded.Rows.Any(row => row.FromGlossary && row.Translation == "Выбрать персонажа") &&
+                !receiver.Requests.Reader.TryPeek(out _), "worker failure changed dialogue eligibility");
+            line.Text = "We can see the river.";
+            var afterFailure = await receiver.ExpectAsync(line.Text);
+            afterFailure.Answer.SetResult("Мы видим реку.");
+            await NextAsync(r => !r.Pending && r.LocalNotice != null &&
+                r.Rows.Any(row => row.FromCloud && row.Translation == "Мы видим реку."));
+            Console.WriteLine("OK window dialogue, short reply, cache, fallback, late replies, stop, rename and missing engine");
+
+            static void CheckConcise(Reading reading)
+            {
+                Check(!reading.Pending && reading.Rows.Length == 2 && reading.Rows.Any(r =>
+                    r.Original == shortText && r.FromCloud && r.LineCount == 2 && r.Translation == "Поспешим."),
+                    "short cloud reply was split or lost");
+                Check(reading.Lines.Length == 3 && reading.Lines[0].Translation == "Поспешим." &&
+                    !reading.Lines[0].MaskOnly && reading.Lines[1] is { Original: tail, Translation: "", MaskOnly: true },
+                    "short reply should cover both original lines");
+            }
+
+            async Task ExpectLocalAsync(string text)
+            {
+                Check(DialogueCloud.IsDialogue(TranslationPlan.Create(text, true)), "expected a cloud-eligible phrase");
+                var local = await NextAsync(r => !r.Pending && r.Rows.Any(row => row.Original == text));
+                Check(local.CloudDisabled && local.Rows.Any(row => row.Original == text && !row.FromCloud &&
+                    !row.FromGlossary && row.Translation.Any(c => c is >= 'А' and <= 'я')),
+                    "local translation missing after title change");
+                Check(!receiver.Requests.Reader.TryPeek(out _), "cloud request after title change");
+            }
 
             async Task<Reading> NextAsync(Func<Reading, bool> condition)
             {
@@ -104,13 +174,13 @@ internal static class CloudSceneChecks
         return label;
     }
 
-    private static Window Scene(params TextBlock[] labels)
+    private static Window Scene(string title, params TextBlock[] labels)
     {
         var canvas = new Canvas { Background = Brushes.White };
         foreach (var label in labels) canvas.Children.Add(label);
         return new Window
         {
-            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+            Title = title, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
             ShowActivated = false, ShowInTaskbar = false, Width = 700, Height = 230,
             Left = Math.Max(0, (SystemParameters.WorkArea.Width - 700) / 2),
             Top = Math.Max(0, (SystemParameters.WorkArea.Height - 340) / 2),
@@ -127,7 +197,8 @@ internal static class CloudSceneChecks
     {
         internal Channel<Request> Requests { get; } = Channel.CreateUnbounded<Request>();
 
-        public Task<string> TranslateAsync(string model, string english, CancellationToken token, string? narratorGender = null)
+        public Task<string> TranslateAsync(string model, string english, CancellationToken token,
+            string? narratorGender = null, Func<bool>? canSend = null)
         {
             var request = new Request(model, english, token);
             Requests.Writer.TryWrite(request);

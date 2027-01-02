@@ -3,7 +3,7 @@ param([switch] $WithEngine)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = '0.3.1'
+$version = '0.3.2'
 $project = Join-Path $root 'src/LiveScreenTranslator/LiveScreenTranslator.csproj'
 $artifacts = Join-Path $root 'artifacts'
 $work = Join-Path $artifacts ([guid]::NewGuid().ToString('N'))

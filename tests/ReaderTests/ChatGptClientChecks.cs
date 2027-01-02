@@ -46,6 +46,7 @@ internal static class ChatGptClientChecks
         await ExpectAsync(200, "data: private\n\n", CloudFailure.Invalid);
         await ExpectAsync(200, "data: " + new string('x', 1024 * 1024), CloudFailure.Invalid);
         await CancellationAsync();
+        await ConsentDuringRefreshAsync();
         Console.WriteLine("OK ChatGPT catalog, request privacy, streaming, errors, quotas and cancellation");
     }
 
@@ -169,6 +170,27 @@ internal static class ChatGptClientChecks
             Check(!ex.Message.Contains("private") && !ex.Message.Contains("fake-access"), "leaked error");
         }
         Check(calls == 1, "unexpected retry");
+    }
+
+    private static async Task ConsentDuringRefreshAsync()
+    {
+        bool allowed = true, sent = false;
+        var refresh = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new ChatGptClient(_ => refresh.Task, new Handler((_, _) =>
+        {
+            sent = true;
+            return Task.FromResult(Reply(200, Start + End));
+        }));
+        var translating = client.TranslateAsync("test-b", Input, default, canSend: () => allowed);
+        allowed = false;
+        refresh.SetResult("test-access");
+        try
+        {
+            await translating;
+            throw new InvalidOperationException("accepted response after consent was revoked");
+        }
+        catch (CloudException ex) when (ex.Kind == CloudFailure.Invalid) { }
+        Check(!sent, "request after change of document");
     }
 
     private static async Task CancellationAsync()

@@ -176,7 +176,7 @@ internal sealed partial class ChatGptAuth : IDisposable
             }, CancellationToken.None).ConfigureAwait(false);
             var data = response.RootElement;
             if (data.TryGetProperty("scope", out _) && !HasGrant(data)) throw NoGrant();
-            var fresh = Tokens(data, current.Client);
+            var fresh = Tokens(data, current.Client, current.Refresh);
             lock (_gate) if (_session == current) _session = fresh;
             return fresh;
         }
@@ -202,14 +202,21 @@ internal sealed partial class ChatGptAuth : IDisposable
         return JsonDocument.Parse(await result.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false), Strict);
     }
 
-    private static Session Tokens(JsonElement data, string client)
+    private static Session Tokens(JsonElement data, string client, string? previousRefresh = null)
     {
         if (!string.Equals(Required(data, "token_type"), "Bearer", StringComparison.OrdinalIgnoreCase))
             throw LoginError();
         int seconds = data.GetProperty("expires_in").GetInt32();
         if (seconds <= 0) throw LoginError();
-        return new(client, Required(data, "access_token"), Optional(data, "refresh_token"),
-            DateTimeOffset.UtcNow.AddSeconds(seconds));
+        // Только отсутствие поля при обновлении означает, что прежний токен остаётся в силе.
+        string? refresh = previousRefresh;
+        if (data.TryGetProperty("refresh_token", out var replacement))
+        {
+            if (replacement.ValueKind != JsonValueKind.String) throw LoginError();
+            refresh = replacement.GetString();
+            if (string.IsNullOrWhiteSpace(refresh)) throw LoginError();
+        }
+        return new(client, Required(data, "access_token"), refresh, DateTimeOffset.UtcNow.AddSeconds(seconds));
     }
 
     private static string? Optional(JsonElement json, string key) =>

@@ -42,6 +42,8 @@ internal static class ChatGptAuthChecks
                 await ExpectLoginFailure(() => auth.AccessTokenAsync(token));
             }
 
+            await CheckRefreshAsync(file, key, token);
+
             var again = new FakeLogin(key);
             using var next = new ChatGptAuth(file, again, again.Open);
             Require(!next.IsSignedIn && next.Accounts.Length == 1);
@@ -90,6 +92,45 @@ internal static class ChatGptAuthChecks
             Require(!next.IsSignedIn);
         }
         finally { File.Delete(file); }
+    }
+
+    private static async Task CheckRefreshAsync(string file, RSA key, CancellationToken token)
+    {
+        var api = new FakeLogin(key);
+        using var auth = new ChatGptAuth(file, api, api.Open);
+        async Task Login()
+        {
+            await auth.SignInAsync(0, token);
+            await api.Callback;
+        }
+
+        await Login();
+        api.Failure = "no-rotation";
+        Require(await auth.AccessTokenAsync(token) == "short-access" && auth.IsSignedIn);
+        // Следующее обновление должно использовать тот же refresh_token. Выход во время
+        // запроса дожидается ответа для отзыва, но не возвращает доступ старому сеансу.
+        api.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = auth.AccessTokenAsync(token);
+        var logout = auth.SignOutAsync();
+        Require(!auth.IsSignedIn && !logout.IsCompleted);
+        api.RefreshGate.SetResult();
+        await ExpectLoginFailure(() => pending);
+        Require(await logout && api.Refreshes == 2 && api.Revoked == "fixture-refresh" && !auth.IsSignedIn);
+        api.RefreshGate = null;
+
+        await Login();
+        Require(await auth.AccessTokenAsync(token) == "short-access");
+        api.Failure = "";
+        Require(await auth.AccessTokenAsync(token) == "new-access");
+        Require(await auth.SignOutAsync() && api.Revoked == "new-refresh");
+
+        foreach (string failure in new[] { "null-refresh", "empty-refresh", "blank-refresh", "invalid-refresh" })
+        {
+            await Login();
+            api.Failure = failure;
+            await ExpectLoginFailure(() => auth.AccessTokenAsync(token));
+            Require(!auth.IsSignedIn);
+        }
     }
 
     private static void CheckWindowPicker(ChatGptAuth auth)
@@ -142,6 +183,7 @@ internal static class ChatGptAuthChecks
         internal string Failure = "";
         internal int Exchanges, Refreshes;
         internal string? Revoked;
+        internal TaskCompletionSource? RefreshGate;
         internal Task Callback = Task.CompletedTask;
         private readonly HttpClient _browser = new(new HttpClientHandler
             { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
@@ -186,11 +228,22 @@ internal static class ChatGptAuthChecks
             {
                 Refreshes++;
                 Require(form["refresh_token"] == "fixture-refresh" && form["scope"] == null);
+                if (RefreshGate != null) await RefreshGate.Task.WaitAsync(token);
                 await Task.Delay(20, token);
                 if (Failure == "offline") return new(HttpStatusCode.ServiceUnavailable);
                 if (Failure == "invalid_grant") return new(HttpStatusCode.BadRequest);
+                if (Failure == "no-rotation")
+                    return Json(new { access_token = "short-access", token_type = "Bearer", expires_in = 30 });
+                object? replacement = Failure switch
+                {
+                    "null-refresh" => null,
+                    "empty-refresh" => "",
+                    "blank-refresh" => "  ",
+                    "invalid-refresh" => 42,
+                    _ => "new-refresh"
+                };
                 return Json(new { access_token = "new-access", token_type = "Bearer",
-                    expires_in = 3600, refresh_token = "new-refresh" });
+                    expires_in = 3600, refresh_token = replacement });
             }
             Exchanges++;
             Require(form["code"] == "test-code" && form["redirect_uri"] == Query["redirect_uri"]);

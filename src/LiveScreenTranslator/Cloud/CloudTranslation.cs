@@ -2,7 +2,8 @@ namespace LiveScreenTranslator.Cloud;
 
 internal interface ICloudTranslator
 {
-    Task<string> TranslateAsync(string model, string english, CancellationToken token, string? narratorGender = null);
+    Task<string> TranslateAsync(string model, string english, CancellationToken token,
+        string? narratorGender = null, Func<bool>? canSend = null);
 }
 
 internal sealed record CloudModel(string Id, string Name);

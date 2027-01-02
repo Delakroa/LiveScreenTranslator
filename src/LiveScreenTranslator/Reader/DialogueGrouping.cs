@@ -1,6 +1,6 @@
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record TextBlockGroup(string Text, OcrLine[] Lines);
+internal sealed record TextBlockGroup(string Text, OcrLine[] Lines, bool IsFallback = false);
 
 internal static class DialogueGrouping
 {

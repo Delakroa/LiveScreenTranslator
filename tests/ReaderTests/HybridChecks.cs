@@ -20,7 +20,7 @@ internal static class HybridChecks
         Check(DialogueCloud.IsDialogue(first), "short dialogue");
 
         // Настоящий дескриптор, но окно не показываем, захват не запускаем.
-        var window = new Window();
+        var window = new Window { Title = "Synthetic" };
         try
         {
             var source = Source.Window(new WindowInteropHelper(window).EnsureHandle(), "Synthetic");
@@ -59,11 +59,56 @@ internal static class HybridChecks
             Update(third);
             Check(!route.Pending(third.ModelText) && stub.Calls == 3 && route.Notice != null, "quota");
             await CheckTimeoutsAsync(consent);
+            await CheckRenameAsync(window, source, first);
+            await CheckRecoveryAsync();
             window.Close();
             Check(!consent.Allows(source), "closed window");
             Console.WriteLine("OK consent, monitor isolation, dialogue selection, cooldown and quota");
         }
         finally { if (new WindowInteropHelper(window).Handle != 0) window.Close(); }
+    }
+
+    private static async Task CheckRenameAsync(Window window, Source source, TranslationPlan plan)
+    {
+        var stub = new Stub { Failure = null };
+        var consent = new CloudConsent(source, stub, "fake");
+        var gate = new object();
+        var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var route = new DialogueCloud(source, consent, gate, (_, answer) => result.TrySetResult(answer));
+        lock (gate) route.Update([plan]);
+        window.Title = "Another document";
+        Check(await result.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "" && stub.Calls == 0 &&
+            route.Disabled && route.Notice != null, "title change during debounce");
+        window.Title = source.Caption;
+        lock (gate) route.Update([plan]);
+        Check(!route.Pending(plan.ModelText) && !consent.Allows(source) &&
+            new CloudConsent(source, stub, "fake").Allows(source), "reapproval after title change");
+    }
+
+    private static async Task CheckRecoveryAsync()
+    {
+        int starts = 0;
+        var notices = new List<bool>();
+        await LocalModel.RunWithRecoveryAsync(() => ++starts == 1
+            ? Task.FromException(new TimeoutException()) : Task.CompletedTask, notices.Add, default);
+        Check(starts == 2 && notices.SequenceEqual([true]), "local recovery after timeout");
+        notices.Clear();
+        starts = 0;
+        await LocalModel.RunWithRecoveryAsync(() =>
+        {
+            starts++;
+            throw new System.IO.IOException();
+        }, notices.Add, default);
+        Check(starts == 2 && notices.SequenceEqual([true, false]), "local retry limit");
+        using var stop = new CancellationTokenSource();
+        await LocalModel.RunWithRecoveryAsync(() =>
+        {
+            starts++;
+            stop.Cancel();
+            return Task.FromCanceled(stop.Token);
+        }, notices.Add, stop.Token);
+        Check(starts == 3 && notices.Count == 2, "cancellation must not restart local model");
+        Console.WriteLine("OK title change, fresh consent, local restart, retry limit and cancellation");
     }
 
     private static async Task CheckTimeoutsAsync(CloudConsent consent)
@@ -136,7 +181,7 @@ internal static class HybridChecks
         internal bool Quick;
 
         public async Task<string> TranslateAsync(string model, string english, CancellationToken token,
-            string? narratorGender = null)
+            string? narratorGender = null, Func<bool>? canSend = null)
         {
             Calls.Enqueue(english);
             if (Quick) return english.Contains("tower") ? "Ты видел башню?" : "Ты видел стражника?";
@@ -153,7 +198,7 @@ internal static class HybridChecks
         internal CloudFailure? Failure = CloudFailure.Offline;
 
         public Task<string> TranslateAsync(string model, string english, CancellationToken token,
-            string? narratorGender = null)
+            string? narratorGender = null, Func<bool>? canSend = null)
         {
             Interlocked.Increment(ref Calls);
             if (Failure is { } failure)
