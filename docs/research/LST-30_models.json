@@ -1,0 +1,34 @@
+[
+  {
+    "id": "hy18",
+    "repo": "tencent/Hy-MT3-1.8B-GGUF",
+    "name": "Hy-MT3-1.8B-Q4_K_M.gguf",
+    "sha": "02969629feae5b30a9c084179517a5de188f8862",
+    "size": 1348432160,
+    "hash": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
+  },
+  {
+    "id": "gem2",
+    "repo": "17slever17/translate-gemma-4-sub-e2b-GGUF",
+    "name": "translate_gemma4_sub-E2B-Q4_K_XL.gguf",
+    "sha": "dc7285667d34af7679d4d6b824d6565e7b69ec84",
+    "size": 3184494816,
+    "hash": "ade14eaefcd3f70051f87a359b48e284b456d757b3d63ce7c8b397991b5b9d8d"
+  },
+  {
+    "id": "hy7",
+    "repo": "tencent/Hy-MT3-7B-GGUF",
+    "name": "Hy-MT3-7B-Q4_K_M.gguf",
+    "sha": "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+    "size": 5145531232,
+    "hash": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9"
+  },
+  {
+    "id": "gem4",
+    "repo": "17slever17/translate-gemma-4-sub-e4b-GGUF",
+    "name": "translate_gemma4_sub-E4B-Q4_K_XL.gguf",
+    "sha": "10d94e65ab684c0a6d22f3417604b6a7999aff3d",
+    "size": 5126307008,
+    "hash": "0b3d302f371fefa42945371635cbb2355a74c1c8a5ecf80670b21ccf421027d9"
+  }
+]

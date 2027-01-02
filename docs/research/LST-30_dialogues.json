@@ -1,0 +1,194 @@
+[
+  {
+    "id": 1,
+    "source": "I went back alone.",
+    "before": "Leon, who went with you?",
+    "prior_ru": "Леон, кто пошёл с тобой?",
+    "gender": "male",
+    "goal": "Леон говорит о себе в мужском роде. Он вернулся один."
+  },
+  {
+    "id": 2,
+    "source": "I went back alone.",
+    "before": "Mira, who went with you?",
+    "prior_ru": "Мира, кто пошёл с тобой?",
+    "gender": "female",
+    "goal": "Мира говорит о себе в женском роде. Она вернулась одна."
+  },
+  {
+    "id": 3,
+    "source": "Meet me at the bank.",
+    "before": "The ferry is crossing the river now.",
+    "prior_ru": "Паром сейчас переправляется через реку.",
+    "gender": "",
+    "goal": "Место встречи на берегу реки."
+  },
+  {
+    "id": 4,
+    "source": "Meet me at the bank.",
+    "before": "We need to deposit the reward before closing time.",
+    "prior_ru": "Нам надо положить награду на счёт до закрытия.",
+    "gender": "",
+    "goal": "Место встречи у банка или в нём."
+  },
+  {
+    "id": 5,
+    "source": "Can you draw it?",
+    "before": "We need a map of the tunnels.",
+    "prior_ru": "Нам нужна карта туннелей.",
+    "gender": "",
+    "goal": "Просьба нарисовать карту, согласование с названием предмета."
+  },
+  {
+    "id": 6,
+    "source": "Can you draw it?",
+    "before": "Your sword is stuck in its scabbard.",
+    "prior_ru": "Твой меч застрял в ножнах.",
+    "gender": "",
+    "goal": "Вопрос о возможности вынуть меч из ножен."
+  },
+  {
+    "id": 7,
+    "source": "I left it upstairs.",
+    "before": "Where's the brass key?",
+    "prior_ru": "Где латунный ключ?",
+    "gender": "male",
+    "goal": "Мужской род говорящего и ссылка на ключ. Предмет остался наверху."
+  },
+  {
+    "id": 8,
+    "source": "I left it upstairs.",
+    "before": "Where's the rope?",
+    "prior_ru": "Где верёвка?",
+    "gender": "male",
+    "goal": "Мужской род говорящего и ссылка на верёвку. Предмет остался наверху."
+  },
+  {
+    "id": 9,
+    "source": "Watch out for the bat!",
+    "before": "Something with wings just flew out of the cave.",
+    "prior_ru": "Из пещеры только что вылетело что-то крылатое.",
+    "gender": "",
+    "goal": "Предупреждение о летучей мыши."
+  },
+  {
+    "id": 10,
+    "source": "Watch out for the bat!",
+    "before": "The batter lost his grip as he swung.",
+    "prior_ru": "Во время замаха отбивающий разжал руки.",
+    "gender": "",
+    "goal": "Предупреждение о вылетевшей из рук бите."
+  },
+  {
+    "id": 11,
+    "source": "I thought I'd lost you.",
+    "before": "Mira, it's all right. I'm here.",
+    "prior_ru": "Мира, всё в порядке. Я здесь.",
+    "gender": "female",
+    "goal": "Облегчение Миры после страха потери, женский род в прошедшем времени."
+  },
+  {
+    "id": 12,
+    "source": "I thought I'd lost you.",
+    "before": "Leon, it's all right. I'm here.",
+    "prior_ru": "Леон, всё в порядке. Я здесь.",
+    "gender": "male",
+    "goal": "Облегчение Леона после страха потери, мужской род в прошедшем времени."
+  },
+  {
+    "id": 13,
+    "source": "Mira took a deep breath and drew her sword.",
+    "before": "A wolf stepped out of the fog.",
+    "prior_ru": "Из тумана вышел волк.",
+    "gender": "",
+    "goal": "Имя Миры, глубокий вдох и обнажение меча."
+  },
+  {
+    "id": 14,
+    "source": "Looks like the coast is clear.",
+    "before": "The guards have left the corridor.",
+    "prior_ru": "Стражники ушли из коридора.",
+    "gender": "",
+    "goal": "Путь, похоже, свободен. Сохранить оттенок неуверенности."
+  },
+  {
+    "id": 15,
+    "source": "The innkeeper gave me a room on the house.",
+    "before": "How did you pay for your stay?",
+    "prior_ru": "Чем ты расплатился за ночлег?",
+    "gender": "male",
+    "goal": "Гостиничная комната и отсутствие платы по решению хозяина."
+  },
+  {
+    "id": 16,
+    "source": "The old man was pulling my leg.",
+    "before": "So there was never any buried treasure?",
+    "prior_ru": "Значит, никакого клада и не было?",
+    "gender": "",
+    "goal": "Старик разыгрывал собеседника, который теперь об этом рассказывает."
+  },
+  {
+    "id": 17,
+    "source": "We're in way over our heads.",
+    "before": "Even the royal army couldn't beat that beast.",
+    "prior_ru": "Даже королевскому войску не удалось одолеть этого зверя.",
+    "gender": "",
+    "goal": "Ощущение, что противник группе явно не по силам."
+  },
+  {
+    "id": 18,
+    "source": "So much for our quiet night.",
+    "before": "The alarm bells are ringing again.",
+    "prior_ru": "Колокола снова бьют тревогу.",
+    "gender": "",
+    "goal": "Ирония по поводу сорванных планов на спокойную ночь."
+  },
+  {
+    "id": 19,
+    "source": "Not since the fire.",
+    "before": "Does anyone still live in the old mill?",
+    "prior_ru": "На старой мельнице ещё кто-нибудь живёт?",
+    "gender": "",
+    "goal": "Краткий отрицательный ответ. Мельница опустела после пожара."
+  },
+  {
+    "id": 20,
+    "source": "You owe me one.",
+    "before": "Thanks for covering my shift.",
+    "prior_ru": "Спасибо, что подменил меня на дежурстве.",
+    "gender": "male",
+    "goal": "Дружеское напоминание об ответной услуге."
+  },
+  {
+    "id": 21,
+    "source": "Tell Leon I kept my promise.",
+    "before": "Mira, what should I tell your brother?",
+    "prior_ru": "Мира, что мне передать твоему брату?",
+    "gender": "female",
+    "goal": "Различить адресата и Леона, сохранить женский род и исполненное обещание."
+  },
+  {
+    "id": 22,
+    "source": "We found 3 seals in the ruins, but none of them fit the empty socket above the gate.",
+    "before": "Each gate has a slot for a stone seal.",
+    "prior_ru": "В каждых воротах есть паз для каменной печати.",
+    "gender": "",
+    "goal": "Сохранить цифру 3, значение печатей и отрицание для всех найденных предметов."
+  },
+  {
+    "id": 23,
+    "source": "Hold [X] for 2 seconds to lower the bridge, then let go before the chain snaps.",
+    "before": "The winch is starting to jam.",
+    "prior_ru": "Лебёдку начинает заклинивать.",
+    "gender": "",
+    "goal": "Сохранить [X], цифру 2, удержание и своевременное отпускание кнопки, направление движения моста."
+  },
+  {
+    "id": 24,
+    "source": "If the lantern goes out, don't open the hatch until you hear 2 knocks from below.",
+    "before": "Our scouts are still in the cellar.",
+    "prior_ru": "Наши разведчики всё ещё в подвале.",
+    "gender": "",
+    "goal": "Условие с фонарём и запрет до сигнала. Сохранить цифру 2 и источник звука снизу."
+  }
+]
