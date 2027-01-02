@@ -25,6 +25,7 @@ internal sealed class ReadingSession : IDisposable
     private TextBlockGroup[] _sourceGroups = [];
     private TextBlockGroup[] _groups = [];
     private TranslationPlan[] _plans = [];
+    private DialoguePreview _preview = new();
     private IReadOnlyList<OcrLine> _lines = [];
     private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
@@ -109,6 +110,7 @@ internal sealed class ReadingSession : IDisposable
                 }
                 lock (_gate)
                 {
+                    if (!sameSize) _preview = new();
                     if (!unchanged) _lines = lines;
                     _backgrounds = backgrounds;
                     _width = frame.Width;
@@ -139,6 +141,7 @@ internal sealed class ReadingSession : IDisposable
                 return;
             _glossary = glossary;
             _joinDialogues = joinDialogues;
+            _preview = new();
             if (_width == 0) return;
             _timestamp = Stopwatch.GetTimestamp();
             GroupLines();
@@ -241,6 +244,7 @@ internal sealed class ReadingSession : IDisposable
         bool pending = _enginePath != null && _plans.Any(NeedsModel);
         var rows = new List<Readout>(_groups.Length);
         var lines = new List<TranslatedLine>(_lines.Count);
+        var nextPreview = new DialoguePreview();
         var backgrounds = new Dictionary<OcrLine, CaptionBackdrop>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < _lines.Count; ++i)
             backgrounds[_lines[i]] = _backgrounds[i];
@@ -251,6 +255,8 @@ internal sealed class ReadingSession : IDisposable
             string translation = plan.Term ?? plan.Resolve(_cache.GetValueOrDefault(plan.ModelText, ""));
             rows.Add(new Readout(group.Text, translation, plan.Term != null, group.Lines.Length, plan.Prompt != null));
             var parts = DialogueLayout.Split(translation, group.Lines);
+            if (_joinDialogues && _enginePath != null)
+                nextPreview.Track(_preview, group, parts, NeedsModel(plan));
             // Если одна фраза короче числа строк, закрываем остаток оригинала тем же фоном.
             for (int i = 0; i < group.Lines.Length; i++)
             {
@@ -259,6 +265,7 @@ internal sealed class ReadingSession : IDisposable
                     line.InkHeight, MaskOnly: translation.Length > 0 && parts[i].Length == 0, ColumnRight: line.ColumnRight));
             }
         }
+        _preview = nextPreview;
         _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
             (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds));
     }

@@ -57,6 +57,31 @@ internal static class DialogueFallbackChecks
         Check(ReadingSession.CheckTranslation(coins.Lines[0].Text, "Найдите монеты") == "",
             "line answers still require token validation");
 
+        var preview = new DialoguePreview();
+        string prefix = "Нам надо обыскать старую башню";
+        preview.Track(new(), Group(first), [prefix], false);
+        var typing = Group(first, Row("before the winter", 100));
+        string[] Next(DialoguePreview old, TextBlockGroup group, bool waiting = true)
+        {
+            string[] pending = ["", ""];
+            new DialoguePreview().Track(old, group, pending, waiting);
+            return pending;
+        }
+        var partial = new DialoguePreview();
+        string[] visible = ["", ""];
+        partial.Track(preview, typing, visible, true);
+        Check(visible.SequenceEqual(new[] { prefix, "" }), "no flash when the next row begins");
+        Check(Next(partial, dialogue).SequenceEqual(visible), "keep only unchanged rows while typing");
+        Check(Next(partial, replaced)[0] == "", "different continuation");
+        Check(Next(partial, dialogue, waiting: false)[0] == "", "confirmed failure clears the preview");
+        Check(Next(new(), dialogue)[0] == "", "no match after empty frame");
+        Check(Next(preview, Group(Row(first.Text, 40), second))[0] == "", "different position");
+        Check(Next(preview, Group(first, Row("before 9 o'clock.", 100)))[0] == "", "new number");
+        Check(Next(preview, Group(first, Row("before pressing [X].", 100)))[0] == "", "new button");
+        string[] answer = ["Обыщем башню", "до зимних бурь."];
+        new DialoguePreview().Track(partial, dialogue, answer, false);
+        Check(answer[0] == "Обыщем башню", "full answer replaces the preview");
+
         void Sentences(string source, params string[] expected) =>
             Check(DialogueSentences.Split(source).SequenceEqual(expected), $"sentences in {source}");
 
