@@ -22,8 +22,16 @@ internal static class Program
         {
             try
             {
-                WindowFitTest.Verify();
-                await TestAsync(engine, args.Contains("--quiet"));
+                if (args.Contains("--type"))
+                    await TypeTests.VerifyAsync();
+                else if (args.Contains("--benchmark"))
+                    await OcrBenchmark.RunAsync();
+                else
+                {
+                    WindowFitTest.Verify();
+                    await TypeTests.VerifyAsync();
+                    await TestAsync(engine, args.Contains("--quiet"));
+                }
                 Console.WriteLine("PASS reader");
                 app.Shutdown(0);
             }
@@ -114,6 +122,38 @@ internal static class Program
         Check(!layer.IsVisible, "overlay still visible after clearing text");
         await CheckStableAsync();
         Console.WriteLine("OK cleared text");
+
+        Canvas.SetTop(text, 40);
+        Canvas.SetLeft(text, 32);
+        text.Text = "We have to cross the bridge\nbefore the river freezes.";
+        var joined = await NextFinal();
+        Check(joined.Rows.Length == 1 && joined.Rows[0].LineCount == 2 &&
+            joined.Rows[0].Original == text.Text.Replace('\n', ' ') &&
+            joined.Rows[0].Translation.Length > 0 && joined.Lines.Length == 2 &&
+            string.Join(' ', joined.Lines.Select(l => l.Translation)) == joined.Rows[0].Translation, "wrapped dialogue");
+        Present(joined.Lines);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(HasGlyphs(VisualTreeHelper.GetDrawing((FrameworkElement)layer.Content)), "missing dialogue");
+        session.SetOptions(glossary: false, joinDialogues: false);
+        var separate = await NextFinal();
+        Check(separate.Rows.Length == 2 && separate.Rows.All(row => row.LineCount == 1), "line-by-line switch");
+        Console.WriteLine("OK joined dialogue and line-by-line switch");
+
+        text.Text = "Choose Character";
+        await NextFinal();
+        session.SetOptions(glossary: true, joinDialogues: true);
+        var term = await NextFinal();
+        Check(term.Rows.Length == 1 && term.Rows[0].FromGlossary &&
+            term.Rows[0].Translation == "Выбрать персонажа", "dictionary switch");
+        Console.WriteLine("OK dictionary switch");
+
+        async Task<Reading> NextFinal()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            Reading result;
+            do result = await results.Reader.ReadAsync(timeout.Token); while (result.Pending);
+            return result;
+        }
 
         void Present(TranslatedLine[] lines)
         {
