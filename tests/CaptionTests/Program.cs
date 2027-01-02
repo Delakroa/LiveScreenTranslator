@@ -1,6 +1,7 @@
 using System.Windows.Media.Imaging;
 using LiveScreenTranslator.Scene;
 using LiveScreenTranslator.Reader;
+using System.Windows;
 
 internal static class Program
 {
@@ -63,5 +64,60 @@ internal static class Program
                 throw new InvalidOperationException("Unexpected translation filter decision");
         }
         Console.WriteLine($"PASS: {checks.Length} translation checks");
+        VerifyPresentation();
+    }
+
+    private static void VerifyPresentation()
+    {
+        int checks = 0;
+        void Check(bool success, string name)
+        {
+            if (!success) throw new InvalidOperationException(name);
+            checks++;
+        }
+
+        Check(GameGlossary.Lookup("Run / Cancel") == "Бег / отмена", "composite command");
+        Check(GameGlossary.Lookup("Select Character") == "Выбрать персонажа", "game terminology");
+        Check(GameGlossary.Lookup("ESC Menu") == "Меню (ESC)", "key label");
+        Check(GameGlossary.Lookup("Run to the river.") == null, "dialogue stays with the model");
+        Check(GameGlossary.Lookup("Run / river") == null, "unknown half");
+        Check(GameGlossary.Lookup("Attack 12") == null, "number must not be dropped");
+        Check(ReadingSession.IsSameFrame([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], 1, 1), "ignore pool padding");
+        Check(!ReadingSession.IsSameFrame([1, 2, 3, 4], [1, 2, 4, 4], 1, 1), "changed pixel");
+
+        var viewport = new Int32Rect(0, 0, 2560, 1440);
+        Check(ReaderOverlay.Clip(new(-1, -31, 2562, 1472), viewport) == viewport, "client fits");
+        Check(ReaderOverlay.Clip(new(7, 0, 2562, 1472), viewport) == new Int32Rect(7, 0, 2553, 1440), "window edge");
+        Check(ReaderOverlay.Clip(new(-80, 31, 20, 20), viewport).IsEmpty, "outside desktop");
+
+        var box = new Int32Rect(12, 16, 120, 20);
+        var buffer = Enumerable.Repeat((byte)220, 160 * 56 * 4).ToArray();
+        for (int y = box.Y; y < box.Y + box.Height; y++)
+            Array.Clear(buffer, (y * 160 + box.X) * 4, box.Width * 4);
+        var light = CaptionBackdrop.Sample(buffer, 160, 56, box);
+        Array.Clear(buffer);
+        var dark = CaptionBackdrop.Sample(buffer, 160, 56, box);
+        Check(light.UseDarkText && light.SampleColor.R == 220 && light.Background.IsFrozen, "light panel");
+        Check(!dark.UseDarkText && dark.Background.IsFrozen && !light.SimilarTo(dark), "dark panel");
+        Check(dark.SimilarTo(CaptionBackdrop.Sample(buffer, 160, 56, new(0, 0, 120, 20))), "edge");
+
+        var original = new OcrLine("Score 25", box);
+        IReadOnlyList<OcrLine> previous = [original];
+        foreach (int d in new[] { -3, 1, 4, -4, 3, 0, -2, 2 })
+        {
+            var sample = new OcrLine("Score 26", new(12 + d, 16 - d / 2, 120 - d, 20 + d));
+            previous = LineStabilizer.Stabilize(previous, [sample]);
+            Check(previous.Single().Text == "Score 26" && previous[0].Bounds == box, "stable font with fresh counter");
+        }
+        var moved = original with { Bounds = new(50, 16, 120, 22) };
+        var result = LineStabilizer.Stabilize([original], [moved]).Single();
+        Check(result.Bounds.X == 50 && result.Bounds.Height == box.Height, "follow motion");
+        var larger = original with { Bounds = new(12, 16, 180, 30) };
+        Check(LineStabilizer.Stabilize([original], [larger]).Single() == larger, "actual scale change");
+        Check(!LineStabilizer.Stabilize([original], []).Any(), "clear immediately");
+        var second = original with { Bounds = new(12, 56, 120, 20) };
+        Check(LineStabilizer.Stabilize([original, second], [second, original]).SequenceEqual([second, original]),
+            "duplicate text and different reading order");
+        Console.WriteLine($"PASS: {checks} presentation checks");
     }
 }

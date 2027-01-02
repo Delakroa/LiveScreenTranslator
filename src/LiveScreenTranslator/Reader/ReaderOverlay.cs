@@ -5,7 +5,8 @@ using System.Windows.Media;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record TranslatedLine(string Original, string Translation, Int32Rect Bounds);
+internal sealed record TranslatedLine(string Original, string Translation, Int32Rect Bounds,
+    CaptionBackdrop Backdrop, bool FromGlossary = false);
 
 internal sealed class ReaderOverlay : IDisposable
 {
@@ -50,10 +51,19 @@ internal sealed class ReaderOverlay : IDisposable
             throw new InvalidOperationException("Windows не смогла исключить слой перевода из захвата.");
     }
 
-    internal void Present(Int32Rect area, IReadOnlyList<TranslatedLine> lines)
+    internal static Int32Rect Clip(Int32Rect area, Int32Rect desktop)
+    {
+        int x = Math.Max(area.X, desktop.X), y = Math.Max(area.Y, desktop.Y);
+        int right = Math.Min(area.X + area.Width, desktop.X + desktop.Width);
+        int bottom = Math.Min(area.Y + area.Height, desktop.Y + desktop.Height);
+        return right > x && bottom > y ? new Int32Rect(x, y, right - x, bottom - y) : default;
+    }
+
+    internal void Present(Int32Rect area, IReadOnlyList<TranslatedLine> lines, nint target, int textSize = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (area.Width <= 0 || area.Height <= 0 || lines.Count == 0)
+        var viewport = Clip(area, Desktop.VirtualScreen());
+        if (viewport.IsEmpty || lines.Count == 0)
         {
             Hide();
             return;
@@ -72,12 +82,12 @@ internal sealed class ReaderOverlay : IDisposable
                 throw;
             }
         }
-        if (_area != area)
+        if (_area != viewport || Desktop.IsAbove(target, _handle))
         {
-            Desktop.Position(_handle, area);
-            _area = area;
+            Desktop.PlaceOverlay(_handle, viewport);
+            _area = viewport;
         }
-        _surface.Update(lines);
+        _surface.Update(lines, area.X - viewport.X, area.Y - viewport.Y, textSize);
     }
 
     internal void Hide()
@@ -102,13 +112,19 @@ internal sealed class ReaderOverlay : IDisposable
     private sealed class Surface : FrameworkElement
     {
         private static readonly Typeface Typeface = new("Segoe UI Semibold");
-        private static readonly Brush Panel = new SolidColorBrush(Color.FromRgb(18, 33, 43));
+        private static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(19, 21, 25));
+        private static readonly Brush LightEdge = new SolidColorBrush(Color.FromArgb(110, 255, 255, 255));
+        private static readonly Brush DarkEdge = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0));
         private TranslatedLine[] _lines = [];
+        private int _dx, _dy, _textSize;
 
-        internal void Update(IReadOnlyList<TranslatedLine> lines)
+        internal void Update(IReadOnlyList<TranslatedLine> lines, int dx = 0, int dy = 0, int textSize = 0)
         {
-            if (_lines.SequenceEqual(lines))
+            if (_dx == dx && _dy == dy && _textSize == textSize && _lines.SequenceEqual(lines))
                 return;
+            _textSize = textSize;
+            _dx = dx;
+            _dy = dy;
             _lines = lines.ToArray();
             InvalidateVisual();
         }
@@ -121,7 +137,7 @@ internal sealed class ReaderOverlay : IDisposable
             var boxes = _lines.Select(line =>
             {
                 var b = line.Bounds;
-                var box = new Rect(b.X / dpi.DpiScaleX, b.Y / dpi.DpiScaleY,
+                var box = new Rect((b.X + _dx) / dpi.DpiScaleX, (b.Y + _dy) / dpi.DpiScaleY,
                     b.Width / dpi.DpiScaleX, b.Height / dpi.DpiScaleY);
                 return Rect.Intersect(box, screen);
             }).ToArray();
@@ -135,10 +151,11 @@ internal sealed class ReaderOverlay : IDisposable
 
                 // Соседние строки делят зазор пополам. Плашка всегда покрывает оригинал.
                 double left = 0, right = screen.Right;
-                double top = Math.Max(0, box.Top - 3), bottom = Math.Min(screen.Bottom, box.Bottom + 3);
+                double extra = Math.Max(3, (_textSize - box.Height) / 2 + 2);
+                double top = Math.Max(0, box.Top - extra), bottom = Math.Min(screen.Bottom, box.Bottom + extra);
                 foreach (var other in boxes)
                 {
-                    if (other.IsEmpty || other.Bottom < box.Top - 6 || other.Top > box.Bottom + 6)
+                    if (other.IsEmpty || other.Bottom < box.Top - 2 * extra || other.Top > box.Bottom + 2 * extra)
                         continue;
                     if (other.Right <= box.Left)
                         left = Math.Max(left, (other.Right + box.Left) / 2);
@@ -150,18 +167,31 @@ internal sealed class ReaderOverlay : IDisposable
                         bottom = Math.Min(bottom, (other.Top + box.Bottom) / 2);
                 }
 
+                var backdrop = _lines[i].Backdrop;
+                bool fixedSize = _textSize > 0;
+                double font = fixedSize ? _textSize : Math.Clamp(Math.Round(box.Height * 1.15), 12, 72);
                 var caption = new FormattedText(text, CultureInfo.GetCultureInfo("ru-RU"),
-                    FlowDirection.LeftToRight, Typeface, Math.Clamp(box.Height * 1.08, 12, 72),
-                    Brushes.White, dpi.PixelsPerDip);
+                    FlowDirection.LeftToRight, Typeface, font,
+                    backdrop.UseDarkText ? LightEdge : DarkEdge, dpi.PixelsPerDip);
+                // В фиксированном режиме даже длинная фраза не сжимает буквы.
+                if (fixedSize && caption.Width > right - left - 6)
+                {
+                    caption.MaxTextWidth = Math.Max(1, right - left - 6);
+                    caption.MaxLineCount = 1;
+                    caption.Trimming = TextTrimming.CharacterEllipsis;
+                }
                 double width = Math.Min(right - left, Math.Max(box.Width + 6, caption.Width + 10));
                 double x = Math.Clamp(box.Left - (width - box.Width) / 2, left, Math.Max(left, right - width));
                 double height = bottom - top;
-                double scale = Math.Min(1, Math.Min(Math.Max(1, width - 6) / Math.Max(1, caption.Width),
-                    height / caption.Height));
-                dc.DrawRectangle(Panel, null, new Rect(x, top, width, height));
-                dc.PushTransform(new TranslateTransform(x + (width - caption.Width * scale) / 2,
-                    top + (height - caption.Height * scale) / 2));
-                dc.PushTransform(new ScaleTransform(scale, scale));
+                // Соседняя строка или длинный перевод не должны менять высоту шрифта.
+                double sy = fixedSize ? 1 : Math.Min(1, (box.Height + 6) / caption.Height);
+                double sx = fixedSize ? 1 : Math.Min(sy, Math.Max(1, width - 6) / Math.Max(1, caption.Width));
+                dc.DrawRoundedRectangle(backdrop.Background, null, new Rect(x, top, width, height), 3, 3);
+                dc.PushTransform(new TranslateTransform(Math.Round(x + (width - caption.Width * sx) / 2),
+                    Math.Round(box.Top + (box.Height - caption.Height * sy) / 2)));
+                dc.PushTransform(new ScaleTransform(sx, sy));
+                dc.DrawText(caption, new Point(0, 1));
+                caption.SetForegroundBrush(backdrop.UseDarkText ? Ink : Brushes.White);
                 dc.DrawText(caption, new Point());
                 dc.Pop();
                 dc.Pop();

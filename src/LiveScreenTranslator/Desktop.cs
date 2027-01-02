@@ -65,6 +65,40 @@ internal static class Desktop
             NoActivate | NoZOrder | NoOwnerZOrder);
     }
 
+    internal static void PlaceOverlay(nint hwnd, Int32Rect area)
+    {
+        const int NoActivate = 0x10, NoOwnerZOrder = 0x200;
+        if (!SetWindowPos(hwnd, -1, area.X, area.Y, area.Width, area.Height, NoActivate | NoOwnerZOrder))
+            throw new InvalidOperationException("Не удалось расположить слой поверх окна.");
+    }
+
+    internal static bool IsAbove(nint candidate, nint layer)
+    {
+        // Перемещаем слой только если целевое окно действительно оказалось выше.
+        const int Previous = 3;
+        if (candidate == 0)
+            return false;
+        for (int i = 0; i < 128 && (layer = GetWindow(layer, Previous)) != 0; ++i)
+            if (layer == candidate)
+                return true;
+        return false;
+    }
+
+    internal static Int32Rect VirtualScreen() =>
+        new(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+
+    internal static bool ExclusiveFullscreen() =>
+        SHQueryUserNotificationState(out int mode) == 0 && mode == 3;
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int state);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, int command);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out Bounds value, int size);
 

@@ -15,12 +15,18 @@ internal partial class ReaderWindow : Window
     private ReaderOverlay? _overlay;
     private Source? _target;
     private Reading? _result;
+    private Reading? _raw;
+    private WindowFit? _fit;
+    private long _nextAdviceCheck;
+    private bool _exclusive;
     private bool _hotkey, _opening, _closed;
     private int _generation;
+    private int _textSize = Math.Clamp((int)Math.Round(SystemParameters.PrimaryScreenHeight / 100) * 2, 16, 36);
 
     internal ReaderWindow()
     {
         InitializeComponent();
+        SizeLabel.Text = _textSize.ToString();
         if (!LocalModel.Available)
         {
             Mode.Text = "Только распознавание  ·  Без модели";
@@ -28,6 +34,8 @@ internal partial class ReaderWindow : Window
             Toggle.Content = "Распознать";
             ShowOverlay.IsChecked = false;
             ShowOverlay.IsEnabled = false;
+            Glossary.IsChecked = false;
+            Glossary.IsEnabled = false;
         }
         SourceInitialized += (_, _) =>
         {
@@ -59,6 +67,7 @@ internal partial class ReaderWindow : Window
     private void UpdateControls()
     {
         bool running = _session != null;
+        Quiet.IsEnabled = !running && !_opening;
         Refresh.IsEnabled = Sources.IsEnabled = TryPad.IsEnabled = !running && !_opening;
         Toggle.IsEnabled = !_opening && Sources.SelectedItem is Source;
         Toggle.Content = running ? "Остановить" : LocalModel.Available ? "Начать перевод" : "Распознать";
@@ -101,7 +110,8 @@ internal partial class ReaderWindow : Window
                     if (id == _generation)
                         ShowReading(reading);
                 }),
-                error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }));
+                error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }),
+                quiet: Quiet.IsChecked == true);
             _hotkey = RegisterHotKey(Desktop.Handle(this), StopKey, 0x4003, 'T');
             HotkeyText.Text = _hotkey ? "Ctrl + Alt + T   ·   Стоп" : "Остановка кнопкой";
             Status.Text = "Жду первый кадр…";
@@ -121,12 +131,26 @@ internal partial class ReaderWindow : Window
 
     private void ShowReading(Reading reading)
     {
+        _raw = reading;
+        if (Glossary.IsChecked == true && Glossary.IsEnabled)
+            reading = reading with { Lines = reading.Lines.Select(line =>
+                GameGlossary.Lookup(line.Original) is string term
+                    ? line with { Translation = term, FromGlossary = true }
+                    : line).ToArray() };
+        bool updateTable = _result == null || _result.Pending != reading.Pending ||
+            !_result.Lines.Select(RowKey).SequenceEqual(reading.Lines.Select(RowKey));
+        static (string, string, bool) RowKey(TranslatedLine line) =>
+            (line.Original, line.Translation, line.FromGlossary);
         _result = reading;
-        Rows.ItemsSource = reading.Lines.Select(line => new
+        if (updateTable)
         {
-            line.Original,
-            Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
-        }).ToArray();
+            Rows.ItemsSource = reading.Lines.Select(line => new
+            {
+                line.Original,
+                GlossaryMark = line.FromGlossary ? Visibility.Visible : Visibility.Collapsed,
+                Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
+            }).ToArray();
+        }
         Blank.Visibility = reading.Lines.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Hint.Text = "Пока нет английских строк";
         Detail.Text = "Попробуйте набрать фразу или увеличить размер текста в окне.";
@@ -139,6 +163,79 @@ internal partial class ReaderWindow : Window
         Paint();
     }
 
+    private void GlossaryClick(object sender, RoutedEventArgs e)
+    {
+        if (_raw != null)
+            ShowReading(_raw);
+    }
+
+    private void SmallerClick(object sender, RoutedEventArgs e) => ChangeSize(-2);
+    private void LargerClick(object sender, RoutedEventArgs e) => ChangeSize(2);
+    private void AutoSizeClick(object sender, RoutedEventArgs e) => ChangeSize(0);
+
+    private void ChangeSize(int delta)
+    {
+        if (delta != 0)
+            AutoSize.IsChecked = false;
+        _textSize = Math.Clamp(_textSize + delta, 12, 72);
+        SizeLabel.Text = AutoSize.IsChecked == true ? "Авто" : _textSize.ToString();
+        if (_session != null)
+            Paint();
+    }
+
+    private void AdviceForWindow(Source target)
+    {
+        long now = Environment.TickCount64;
+        if (now < _nextAdviceCheck)
+            return;
+        _nextAdviceCheck = now + 450;
+        if (_fit is { StillApplied: false })
+            _fit = null;
+        if (target.CanDisplay)
+            _exclusive = Desktop.ExclusiveFullscreen();
+        bool offerFit = _fit != null || WindowFit.CanFit(target);
+        bool full = false, mismatch = false;
+        if (target.CanDisplay)
+        {
+            var area = target.Area();
+            var screen = Desktop.MonitorBounds(Desktop.Monitor(target.Handle));
+            full = area.X == screen.Left && area.Y == screen.Top &&
+                area.Width == screen.Width && area.Height == screen.Height;
+            mismatch = _result != null && (area.Width != _result.Width || area.Height != _result.Height);
+        }
+        string? note = _fit != null ? "Картинка занимает весь экран. При остановке окно вернётся на место." :
+            _exclusive ? "Windows сообщает об эксклюзивном режиме. Выберите оконный режим или режим без рамок в игре." :
+            offerFit ? "Игра в окне. Можно сдвинуть рамку за края монитора без смены разрешения." :
+            mismatch ? "Размер кадра отличается от размера окна. Ожидаю подходящий кадр." :
+            full ? "Если перевода не видно, переключите игру в оконный режим или режим без рамок. В некоторых играх работает Alt + Enter." :
+            null;
+        if (note == null && !target.CanDisplay && FitButton.Visibility != Visibility.Visible)
+            return;
+        Advice.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
+        AdviceText.Text = note ?? "";
+        FitButton.Visibility = offerFit && !_exclusive ? Visibility.Visible : Visibility.Collapsed;
+        FitButton.Content = _fit == null ? "На весь экран" : "Вернуть окно";
+    }
+
+    private void FitClick(object sender, RoutedEventArgs e)
+    {
+        if (_target is not { IsMonitor: false } target || !target.IsAlive)
+            return;
+        if (_fit != null)
+        {
+            _fit.Dispose();
+            _fit = null;
+        }
+        else if ((_fit = WindowFit.TryFit(target)) == null)
+        {
+            Status.Text = "Окно не удалось выровнять. Проверьте разрешение и режим игры.";
+            return;
+        }
+        _nextAdviceCheck = 0;
+        Source.SetForegroundWindow(target.Handle);
+        Paint();
+    }
+
     private void Paint()
     {
         if (_target == null || !_target.IsAlive)
@@ -146,6 +243,8 @@ internal partial class ReaderWindow : Window
             Stop("Источник закрыт или отключён.");
             return;
         }
+        if (!_target.IsMonitor)
+            AdviceForWindow(_target);
         if (ShowOverlay.IsChecked != true || !_target.CanDisplay || _result is null)
         {
             _overlay?.Hide();
@@ -158,12 +257,16 @@ internal partial class ReaderWindow : Window
             return;
         }
         var lines = _result.Lines.Where(l => l.Translation.Length > 0);
+        nint foreground = Source.GetForegroundWindow();
         if (_target.IsMonitor && WindowState != WindowState.Minimized)
         {
             var box = Desktop.WindowBounds(Desktop.Handle(this));
-            lines = lines.Where(l => l.Bounds.X + area.X > box.Right ||
-                l.Bounds.X + l.Bounds.Width + area.X < box.Left ||
-                l.Bounds.Y + area.Y > box.Bottom || l.Bounds.Y + l.Bounds.Height + area.Y < box.Top);
+            var front = Desktop.WindowBounds(foreground);
+            if (IsActive || front.Left > box.Left || front.Top > box.Top ||
+                front.Right < box.Right || front.Bottom < box.Bottom)
+                lines = lines.Where(l => l.Bounds.X + area.X > box.Right ||
+                    l.Bounds.X + l.Bounds.Width + area.X < box.Left ||
+                    l.Bounds.Y + area.Y > box.Bottom || l.Bounds.Y + l.Bounds.Height + area.Y < box.Top);
         }
         var visible = lines.ToArray();
         if (visible.Length == 0)
@@ -174,7 +277,8 @@ internal partial class ReaderWindow : Window
         try
         {
             _overlay ??= new ReaderOverlay();
-            _overlay.Present(area, visible);
+            _overlay.Present(area, visible, _target.IsMonitor ? foreground : _target.Handle,
+                AutoSize.IsChecked == true ? 0 : _textSize);
         }
         catch (Exception)
         {
@@ -196,6 +300,12 @@ internal partial class ReaderWindow : Window
         _session = null;
         _overlay?.Dispose();
         _overlay = null;
+        _fit?.Dispose();
+        _fit = null;
+        _exclusive = false;
+        _nextAdviceCheck = 0;
+        Advice.Visibility = Visibility.Collapsed;
+        _raw = null;
         if (_target is { IsMonitor: true })
             Desktop.SetWindowDisplayAffinity(Desktop.Handle(this), 0);
         _target = null;

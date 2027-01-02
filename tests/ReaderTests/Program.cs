@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,7 +22,8 @@ internal static class Program
         {
             try
             {
-                await TestAsync(engine);
+                WindowFitTest.Verify();
+                await TestAsync(engine, args.Contains("--quiet"));
                 Console.WriteLine("PASS reader");
                 app.Shutdown(0);
             }
@@ -34,7 +36,7 @@ internal static class Program
         return app.Run();
     }
 
-    private static async Task TestAsync(string engine)
+    private static async Task TestAsync(string engine, bool quiet)
     {
         int coins = Random.Shared.Next(120, 450), platform = Random.Shared.Next(520, 950);
         var text = new TextBlock
@@ -57,13 +59,46 @@ internal static class Program
         byte[] before = await CaptureAsync(source.Handle);
         using var overlay = new ReaderOverlay();
         var layer = Application.Current.Windows.Cast<Window>().Single(w => w != window);
+        var layerHandle = Desktop.Handle(layer);
+        bool activated = false;
+        layer.Activated += (_, _) => activated = true;
         var results = Channel.CreateUnbounded<Reading>();
         using var session = new ReadingSession(source, engine, r => results.Writer.TryWrite(r),
-            error => results.Writer.TryComplete(new InvalidOperationException(error)));
+            error => results.Writer.TryComplete(new InvalidOperationException(error)), quiet);
 
-        await ExpectAsync("new text", coins);
-        byte[] after = await CaptureAsync(source.Handle);
-        Check(before.AsSpan().SequenceEqual(after), "overlay changed captured pixels");
+        var initial = await ExpectAsync("new text", coins);
+        await CheckLayerAsync("initial overlay");
+
+        // На движущемся меню у одной надписи высота рамки может измениться более чем вдвое.
+        foreach (int height in new[] { 52, 66, 116, 52 })
+        {
+            var sample = initial[0] with { Bounds = new Int32Rect(24, 22, 420, height) };
+            overlay.Present(source.Area(), [sample], source.Handle, 28);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var drawing = VisualTreeHelper.GetDrawing((FrameworkElement)layer.Content);
+            Check(drawing != null && HasGlyphs(drawing) && FixedGlyphs(drawing, 28), "font size changed with OCR");
+        }
+        Console.WriteLine("OK fixed size on animated bounds");
+        Present(initial);
+
+        // Игра выходит поверх перевода без смены текста, позиции или размера окна.
+        window.Topmost = true;
+        try
+        {
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(IsAbove(source.Handle, layerHandle), "test target did not cover overlay");
+            Present(initial);
+            await CheckLayerAsync("raise above topmost target");
+
+            overlay.Hide();
+            Check(!layer.IsVisible, "overlay still visible after Hide");
+            Present(initial);
+            await CheckLayerAsync("restore above topmost target after Hide");
+        }
+        finally
+        {
+            window.Topmost = false;
+        }
         await CheckStableAsync();
 
         Canvas.SetLeft(text, 130);
@@ -75,12 +110,33 @@ internal static class Program
         text.Text = "";
         var empty = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Check(!empty.Pending && empty.Lines.Length == 0, "stale reading after clearing text");
-        overlay.Present(source.Area(), empty.Lines);
+        Present(empty.Lines);
         Check(!layer.IsVisible, "overlay still visible after clearing text");
         await CheckStableAsync();
         Console.WriteLine("OK cleared text");
 
-        async Task ExpectAsync(string step, int number, bool cached = false)
+        void Present(TranslatedLine[] lines)
+        {
+            var foreground = Source.GetForegroundWindow();
+            overlay.Present(source.Area(), lines, source.Handle);
+            Check(!activated && Source.GetForegroundWindow() == foreground, "overlay took focus");
+        }
+
+        async Task CheckLayerAsync(string step)
+        {
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(layer.IsVisible && IsAbove(layerHandle, source.Handle), $"{step}: wrong Z-order");
+            Check(!activated && Source.GetForegroundWindow() != layerHandle, $"{step}: overlay took focus");
+            var surface = (FrameworkElement)layer.Content;
+            Check(Desktop.OnScreen(surface) == source.Area() &&
+                VisualTreeHelper.GetDrawing(surface) is { } drawing && HasGlyphs(drawing),
+                $"{step}: missing translation");
+            byte[] after = await CaptureAsync(source.Handle);
+            Check(before.AsSpan().SequenceEqual(after), $"{step}: changed captured pixels");
+            Console.WriteLine($"OK {step}");
+        }
+
+        async Task<TranslatedLine[]> ExpectAsync(string step, int number, bool cached = false)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             Reading result;
@@ -89,7 +145,7 @@ internal static class Program
                 result = await results.Reader.ReadAsync(timeout.Token);
                 Check(result.Lines.Length == 1 && result.Lines[0].Original == text.Text, $"{step}: OCR");
                 Check(!cached || !result.Pending, $"{step}: lost translation cache");
-                overlay.Present(source.Area(), result.Lines.Where(l => l.Translation.Length > 0).ToArray());
+                Present(result.Lines.Where(l => l.Translation.Length > 0).ToArray());
             } while (result.Pending);
 
             var line = result.Lines[0];
@@ -108,6 +164,7 @@ internal static class Program
             Check(drawing != null && drawing.Bounds.Contains(center) && drawing.Bounds.Height < 70 &&
                 HasGlyphs(drawing), $"{step}: displayed translation position");
             Console.WriteLine($"OK {step} ({result.ElapsedMs} ms from frame to result)");
+            return result.Lines;
         }
 
         async Task CheckStableAsync()
@@ -118,8 +175,29 @@ internal static class Program
         }
     }
 
+    private static bool IsAbove(nint upper, nint lower)
+    {
+        const uint Previous = 3; // GW_HWNDPREV
+        var visited = new HashSet<nint>();
+        for (var hwnd = GetWindow(lower, Previous); hwnd != 0 && visited.Add(hwnd); hwnd = GetWindow(hwnd, Previous))
+            if (hwnd == upper)
+                return true;
+        return false;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, uint command);
+
     private static bool HasGlyphs(Drawing drawing) => drawing is GlyphRunDrawing ||
         drawing is DrawingGroup group && group.Children.Any(HasGlyphs);
+
+    private static bool FixedGlyphs(Drawing drawing, double size) => drawing switch
+    {
+        GlyphRunDrawing glyphs => Math.Abs(glyphs.GlyphRun.FontRenderingEmSize - size) < 0.01,
+        DrawingGroup group => (group.Transform == null || group.Transform.Value.M11 == 1 && group.Transform.Value.M22 == 1)
+            && group.Children.All(child => FixedGlyphs(child, size)),
+        _ => true
+    };
 
     private static async Task<byte[]> CaptureAsync(nint hwnd)
     {
