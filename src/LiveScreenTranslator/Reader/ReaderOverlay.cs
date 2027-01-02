@@ -124,7 +124,7 @@ internal sealed class ReaderOverlay : IDisposable
         private static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(19, 21, 25));
         private static readonly Brush LightEdge = new SolidColorBrush(Color.FromArgb(110, 255, 255, 255));
         private static readonly Brush DarkEdge = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0));
-        private TranslatedLine[] _lines = [];
+        private TranslatedLine[] _source = [], _lines = [];
         private int _dx, _dy, _textSize;
 
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -135,12 +135,13 @@ internal sealed class ReaderOverlay : IDisposable
 
         internal void Update(IReadOnlyList<TranslatedLine> lines, int dx = 0, int dy = 0, int textSize = 0)
         {
-            if (_dx == dx && _dy == dy && _textSize == textSize && _lines.SequenceEqual(lines))
+            if (_dx == dx && _dy == dy && _textSize == textSize && _source.SequenceEqual(lines))
                 return;
             _textSize = textSize;
             _dx = dx;
             _dy = dy;
-            _lines = lines.ToArray();
+            _source = lines.ToArray();
+            _lines = DialogueBounds.Align(_source, _lines);
             InvalidateVisual();
         }
 
