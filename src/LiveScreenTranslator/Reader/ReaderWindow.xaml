@@ -1,7 +1,7 @@
 <Window x:Class="LiveScreenTranslator.Reader.ReaderWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LiveScreenTranslator 0.3.0" Width="840" Height="690" MinWidth="750" MinHeight="570"
+        Title="LiveScreenTranslator 0.3.1" Width="840" Height="690" MinWidth="750" MinHeight="570"
         WindowStyle="None" Background="#10161D" Foreground="#EFF4F7" FontFamily="Segoe UI"
         FontSize="14" WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
@@ -25,7 +25,7 @@
                 <Path Stroke="#7EE4CA" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeEndLineCap="Round"
                       Data="M0,8 V1 H8 M16,1 H23 V8 M23,16 V23 H16 M8,23 H0 V16 M7,7 V17 H13 M11,7 H19 M15,7 V15"/>
                 <TextBlock Margin="12,0,10,0" FontSize="17" FontWeight="SemiBold" Text="LiveScreenTranslator"/>
-                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.3.0"/>
+                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.3.1"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource ChromeKey}" Content="&#xE921;" ToolTip="Свернуть" Click="MinimizeClick"/>
@@ -36,15 +36,18 @@
         <Border Grid.Row="1" Background="#161F29" BorderBrush="#293441" BorderThickness="0,1" Padding="22,16">
             <StackPanel>
                 <DockPanel Margin="0,0,0,11">
-                    <Button DockPanel.Dock="Right" x:Name="CloudButton" Content="ChatGPT…" Padding="12,4" Margin="12,0,0,0"
+                    <Button DockPanel.Dock="Right" x:Name="CloudButton" Content="Перевод с ChatGPT…" Padding="12,4" Margin="12,0,0,0"
                             Foreground="#A1EBD9" Click="CloudClick" ToolTip="Вход, проверка и разрешение для одного окна"/>
                     <TextBlock x:Name="Mode" DockPanel.Dock="Right" Foreground="#86E3CC" VerticalAlignment="Center"
                                Text="EN  →  RU    ·    На этом ПК"/>
+                    <TextBlock x:Name="Narrator" DockPanel.Dock="Right" Foreground="#C5D1DF"
+                               Margin="0,0,14,0" VerticalAlignment="Center" Visibility="Collapsed"
+                               ToolTip="Род рассказчика от первого лица задан в игровом словаре для этого окна."/>
                     <TextBlock Text="Источник изображения" FontSize="16" FontWeight="SemiBold"/>
                 </DockPanel>
                 <DockPanel Height="40">
                     <Button DockPanel.Dock="Right" x:Name="Toggle" Background="#86E3CC" Foreground="#10261F"
-                            Width="150" Content="Начать перевод" FontWeight="SemiBold" Click="ToggleClick"/>
+                            Width="150" Content="Перевести на ПК" FontWeight="SemiBold" Click="ToggleClick"/>
                     <Button DockPanel.Dock="Right" Margin="8,0,12,0" x:Name="Refresh" Width="40" Padding="0"
                             FontFamily="Segoe MDL2 Assets" Content="&#xE72C;" ToolTip="Обновить список окон" Click="RefreshClick"/>
                     <ComboBox x:Name="Sources" DisplayMemberPath="Caption" AutomationProperties.Name="Источник изображения"
@@ -111,7 +114,7 @@
                               IsChecked="True" Content="  Поверх оригинала" Margin="0,0,18,0"/>
                     <CheckBox x:Name="Glossary" Foreground="#D7E1EC" VerticalAlignment="Center" VerticalContentAlignment="Center"
                               IsChecked="True" Checked="TranslationOptionsClick" Unchecked="TranslationOptionsClick" Content="  Игровой словарь" Margin="0,0,18,0"
-                              ToolTip="Команды, кнопки, разговорные выражения и имена из локального словаря. Снимите отметку, чтобы сравнить с моделью."/>
+                                  ToolTip="Команды, кнопки, выражения, имена и род рассказчика для выбранной игры. Снимите отметку для сравнения."/>
                     <CheckBox x:Name="Dialogues" Foreground="#D7E1EC" VerticalAlignment="Center" VerticalContentAlignment="Center"
                               IsChecked="True" Checked="TranslationOptionsClick" Unchecked="TranslationOptionsClick" Content="  Диалоги целиком"
                               ToolTip="Объединять соседние строки одной фразы. Снимите отметку для построчного перевода."/>

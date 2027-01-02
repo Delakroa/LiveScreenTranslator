@@ -3,7 +3,7 @@ using LiveScreenTranslator.Cloud;
 namespace LiveScreenTranslator.Reader;
 
 // Одно нажатие «Разрешить» действует только для выбранного объекта Source и одного сеанса.
-internal sealed record CloudConsent(Source Window, ICloudTranslator Translator, string Model)
+internal sealed record CloudConsent(Source Window, ICloudTranslator Translator, string Model, int WaitMs = 3000)
 {
     internal bool Allows(Source source) => ReferenceEquals(Window, source) &&
         !source.IsMonitor && source.IsAlive && !string.IsNullOrWhiteSpace(Model);
@@ -18,6 +18,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
     private readonly Dictionary<string, CancellationTokenSource> _active = new(StringComparer.Ordinal);
     private readonly HashSet<string> _local = new(StringComparer.Ordinal);
     private long _retryAfter;
+    private int _timeouts;
     internal string? Notice { get; private set; }
 
     internal static bool IsDialogue(TranslationPlan plan)
@@ -34,7 +35,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
 
     internal bool Pending(string text) => _active.ContainsKey(text);
 
-    internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0)
+    internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0, string? narratorGender = null)
     {
         var visible = missing.Where(IsDialogue).Select(p => p.ModelText).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _active.Keys.Where(k => !visible.Contains(k)).ToArray())
@@ -51,11 +52,11 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
             }
             var stop = new CancellationTokenSource();
             _active.Add(text, stop);
-            _ = Task.Run(() => TranslateAsync(text, stop, padStamp));
+            _ = Task.Run(() => TranslateAsync(text, stop, padStamp, narratorGender));
         }
     }
 
-    private async Task TranslateAsync(string text, CancellationTokenSource stop, long padStamp)
+    private async Task TranslateAsync(string text, CancellationTokenSource stop, long padStamp, string? narratorGender)
     {
         string answer = "";
         CloudFailure? failure = null;
@@ -63,11 +64,12 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
         {
             // Отсекаем меняющиеся кадры, даже если OCR уже увидел точку.
             await Task.Delay(140, stop.Token);
-            stop.CancelAfter(TimeSpan.FromSeconds(3));
+            stop.CancelAfter(Math.Clamp(consent.WaitMs, 100, 8000));
             if (consent.Allows(source) && WritingPad.Stamp(source) == padStamp)
             {
                 stop.Token.ThrowIfCancellationRequested();
-                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token).WaitAsync(stop.Token);
+                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token, narratorGender)
+                    .WaitAsync(stop.Token);
                 answer = ReadingSession.CheckTranslation(text, result);
             }
             if (answer.Length == 0) failure = CloudFailure.Invalid;
@@ -82,7 +84,9 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
                 if (!_active.TryGetValue(text, out var current) || current != stop) return;
                 _active.Remove(text);
                 if (WritingPad.Stamp(source) != padStamp) return;
-                if (stop.IsCancellationRequested || !consent.Allows(source))
+                bool timedOut = stop.IsCancellationRequested;
+                if (!timedOut) _timeouts = 0;
+                if (timedOut || !consent.Allows(source))
                     failure = CloudFailure.Offline;
 
                 if (failure != null)
@@ -93,15 +97,19 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
                         _retryAfter = long.MaxValue;
                         CancelAll();
                     }
-                    else if (failure != CloudFailure.Invalid)
+                    else if (failure != CloudFailure.Invalid && (!timedOut || ++_timeouts >= 2))
+                    {
+                        _timeouts = 0;
                         _retryAfter = Now + 15_000;
+                    }
                     Notice = failure switch
                     {
                         CloudFailure.Quota => "Лимит ChatGPT исчерпан. Перевод на ПК до нового запуска перевода.",
                         CloudFailure.Region => "ChatGPT отказал в доступе. Проверьте доступность модели и регион.",
                         CloudFailure.SignIn => "Нужен повторный вход в ChatGPT. Пока переводим на ПК.",
                         CloudFailure.Invalid => "Ответ не прошёл проверку. Для этой реплики используем перевод на ПК.",
-                        _ => "ChatGPT не ответил вовремя. Перевод на ПК, повтор для новых реплик через 15 с."
+                        _ when timedOut && Now >= _retryAfter => "ChatGPT не успел. Эту реплику переводим на ПК.",
+                        _ => "ChatGPT временно недоступен. Следующие 15 с переводит ПК."
                     };
                 }
                 else if (Now >= _retryAfter)

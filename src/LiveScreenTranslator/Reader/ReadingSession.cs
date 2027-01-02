@@ -18,6 +18,7 @@ internal sealed class ReadingSession : IDisposable
     private readonly ScreenCapture _capture;
     private readonly Source _source;
     private readonly CharacterNames _names;
+    internal string? NarratorGender => _names.NarratorGender;
     private readonly Action<Reading> _onResult;
     private readonly Action<string> _onError;
     private readonly Channel<CapturedFrame> _frames = Channel.CreateBounded<CapturedFrame>(
@@ -194,7 +195,7 @@ internal sealed class ReadingSession : IDisposable
         _groups = DialogueFallback.Expand(_sourceGroups, _cache);
         _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
         if (_enginePath == null || Volatile.Read(ref _disposed) != 0) return;
-        _cloud?.Update(_plans.Where(NeedsModel), _padStamp);
+        _cloud?.Update(_plans.Where(NeedsModel), _padStamp, _glossary ? _names.NarratorGender : null);
         if (_plans.Any(NeedsLocal)) _changes.Writer.TryWrite(true);
     }
 
@@ -236,8 +237,9 @@ internal sealed class ReadingSession : IDisposable
             return;
         try
         {
-            // Пока на экране только знакомые команды, запуск модели не нужен.
-            if (!await _changes.Reader.WaitToReadAsync(token)) return;
+            // В гибридном режиме загружаем движок параллельно с захватом.
+            // Тогда после тайм-аута не приходится ещё и запускать Python.
+            if (_cloud == null && !await _changes.Reader.WaitToReadAsync(token)) return;
             token.ThrowIfCancellationRequested();
             using var model = new LocalModel(_enginePath, _quiet);
             await model.WaitAsync(token);

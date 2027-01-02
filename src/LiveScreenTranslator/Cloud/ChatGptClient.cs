@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -20,6 +21,7 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
 
     private readonly Func<CancellationToken, Task<string>> _accessToken;
     private readonly HttpClient _http;
+    private readonly ConcurrentDictionary<string, byte> _omitReasoning = new(StringComparer.Ordinal);
 
     internal ChatGptClient(Func<CancellationToken, Task<string>> accessToken, HttpMessageHandler? handler = null)
     {
@@ -47,24 +49,41 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
             return models.ToArray();
         }, token);
 
-    public async Task<string> TranslateAsync(string model, string english, CancellationToken token)
+    // В подсказку попадает только одна из двух готовых формулировок, без содержимого профиля.
+    private static string TranslationInstructions(string? narratorGender)
+    {
+        string? gender = narratorGender switch { "m" => "мужской", "f" => "женский", _ => null };
+        if (gender == null) return Instructions;
+        return Instructions + $" В повествовании от первого лица у рассказчика {gender} род. " +
+            "Согласуй с ним формы для «я». В прямой речи учитывай, кто говорит. " +
+            "Не переноси род рассказчика на других персонажей.";
+    }
+
+    public async Task<string> TranslateAsync(string model, string english, CancellationToken token,
+        string? narratorGender = null)
     {
         if (string.IsNullOrWhiteSpace(model) || model.Length > 256 ||
             string.IsNullOrWhiteSpace(english) || english.Length > 2048)
             throw new CloudException(CloudFailure.Invalid, "Проверьте модель и длину реплики.");
 
-        var request = new HttpRequestMessage(HttpMethod.Post, "responses")
+        var body = new Dictionary<string, object>
         {
-            Content = JsonContent.Create(new
-            {
-                model,
-                instructions = Instructions,
-                input = new[] { new { role = "user", content = english } },
-                store = false,
-                stream = true
-            })
+            ["model"] = model,
+            ["instructions"] = TranslationInstructions(narratorGender),
+            ["input"] = new[] { new { role = "user", content = english } },
+            ["store"] = false,
+            ["stream"] = true
         };
-        var text = await SendAsync(request, ReadTranslationAsync, token).ConfigureAwait(false);
+        string? effort = model switch
+        {
+            "gpt-6.3-astra" or "gpt-6.2-sol" => "low",
+            "gpt-6-luna" => "none",
+            _ => null
+        };
+        bool useEffort = effort != null && !_omitReasoning.ContainsKey(model);
+        if (useEffort) body["reasoning"] = new { effort };
+        var request = new HttpRequestMessage(HttpMethod.Post, "responses") { Content = JsonContent.Create(body) };
+        var text = await SendAsync(request, ReadTranslationAsync, token, useEffort ? model : null).ConfigureAwait(false);
         string result = ReadingSession.CheckTranslation(english, text);
         if (result.Length == 0)
             throw new CloudException(CloudFailure.Invalid, "Перевод ChatGPT не прошёл проверку.");
@@ -72,7 +91,7 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
     }
 
     private async Task<T> SendAsync<T>(HttpRequestMessage request, Func<HttpContent, CancellationToken, Task<T>> read,
-        CancellationToken token)
+        CancellationToken token, string? effortModel = null)
     {
         using var message = request;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -94,7 +113,13 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
                 try
                 {
                     using var json = await ReadJsonAsync(response.Content, 64 * 1024, ct).ConfigureAwait(false);
-                    code = ErrorCode(json.RootElement);
+                    var error = ErrorObject(json.RootElement);
+                    code = Field(error, "code");
+                    // Доступ через тариф может отличаться от обычного API. Эту реплику повторно не отправляем.
+                    if (effortModel != null && response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
+                        code is "unsupported_parameter" or "unsupported_value" or "subscription_sharing_unsupported_capability" &&
+                        Field(error, "param") is "reasoning" or "reasoning.effort")
+                        _omitReasoning.TryAdd(effortModel, 0);
                 }
                 catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException)
                 {
@@ -148,7 +173,7 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
                 case "response.refusal.delta":
                 case "error":
                 case "response.error":
-                    throw Failure(0, ErrorCode(data));
+                    throw Failure(0, Field(ErrorObject(data), "code"));
             }
         }
         // Частичный текст может появиться и перед отказом из-за лимита.
@@ -159,13 +184,13 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static string? ErrorCode(JsonElement obj)
+    private static JsonElement ErrorObject(JsonElement obj)
     {
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty("response", out var response))
             obj = response;
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty("error", out var error))
             obj = error;
-        return Field(obj, "code");
+        return obj;
     }
 
     // В сообщениях поставщика могут быть исходный текст или данные аккаунта.

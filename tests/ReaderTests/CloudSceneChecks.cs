@@ -127,7 +127,7 @@ internal static class CloudSceneChecks
     {
         internal Channel<Request> Requests { get; } = Channel.CreateUnbounded<Request>();
 
-        public Task<string> TranslateAsync(string model, string english, CancellationToken token)
+        public Task<string> TranslateAsync(string model, string english, CancellationToken token, string? narratorGender = null)
         {
             var request = new Request(model, english, token);
             Requests.Writer.TryWrite(request);

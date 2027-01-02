@@ -7,6 +7,26 @@ internal static class DialogueSentences
     private static readonly Regex Command = new(@"^\s*(?:press|hold|tap|release|while holding)\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Boundary = new(@"[.!?]\s+(?=[A-Z])");
+    // Апостроф внутри английского слова, например didn't, не открывает цитату.
+    private static readonly Regex SpeechMarker = new(
+        @"[""«»‹›“”„‘\[\]{}():|\r\n—–<>]|(?:^|\s)-|(?<![A-Za-z])['’]|['’](?![A-Za-z])");
+    private static readonly Regex FirstPerson = new(@"^Я (?:не )?(?<verb>[а-яё]+)(?=[ .!?…]|$)");
+    private static readonly Regex Ambiguous = new(
+        @"[,;]|[.!?…]\s|\b(?:и|или|но|а|да|сама?|должен|должна)\b|\b(?:один|одна)(?=[.!?…]|$)");
+    private static readonly (string Male, string Female)[] Narration =
+    [
+        ("сделал", "сделала"), ("совершил", "совершила"), ("сказал", "сказала"), ("спросил", "спросила"),
+        ("ответил", "ответила"), ("понял", "поняла"), ("подумал", "подумала"),
+        ("знал", "знала"), ("хотел", "хотела"), ("мог", "могла"), ("решил", "решила"),
+        ("видел", "видела"), ("увидел", "увидела"), ("слышал", "слышала"),
+        ("услышал", "услышала"), ("взял", "взяла"), ("начал", "начала"),
+        ("забыл", "забыла"), ("вспомнил", "вспомнила"), ("открыл", "открыла"),
+        ("успел", "успела"), ("заметил", "заметила"), ("встал", "встала"),
+        ("вернулся", "вернулась"), ("остановился", "остановилась"),
+        ("поднялся", "поднялась"), ("обернулся", "обернулась"),
+        ("пошёл", "пошла"), ("пошел", "пошла"), ("нашёл", "нашла"), ("нашел", "нашла"),
+        ("пришёл", "пришла"), ("пришел", "пришла")
+    ];
     private static readonly HashSet<string> Abbreviations = new(StringComparer.OrdinalIgnoreCase)
     {
         "Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", "Sir", "Rev", "St", "Mt", "Ft",
@@ -40,7 +60,7 @@ internal static class DialogueSentences
             var fallback = await model.TranslateAsync(retry.Select(i => plain[i]).ToArray(), token).ConfigureAwait(false);
             for (int j = 0; j < retry.Count; j++) answers[retry[j]] = fallback[j];
         }
-        return Assemble(groups, answers);
+        return Assemble(groups, answers, glossary.NarratorGender);
     }
 
     internal static string[] Split(string text)
@@ -75,7 +95,22 @@ internal static class DialogueSentences
             Abbreviations.Contains(text[start..dot]);
     }
 
-    internal static string[] Assemble(string[][] groups, string[] answers)
+    private static string AgreeWithNarrator(string source, string answer, string gender)
+    {
+        if (!source.StartsWith("I ", StringComparison.Ordinal) || source.Length <= 2 ||
+            !char.IsAsciiLetterLower(source[2]) || Ambiguous.IsMatch(answer))
+            return answer;
+        var verb = FirstPerson.Match(answer).Groups["verb"];
+        if (!verb.Success) return answer;
+        foreach (var (male, female) in Narration)
+        {
+            if (verb.Value != (gender == "m" ? female : male)) continue;
+            return answer[..verb.Index] + (gender == "m" ? male : female) + answer[(verb.Index + verb.Length)..];
+        }
+        return answer;
+    }
+
+    internal static string[] Assemble(string[][] groups, string[] answers, string? narratorGender = null)
     {
         // LocalModel проверяет длину ответа. Для каждой исходной заявки нужны
         // все части, иначе оставляем возможность перевести её построчно.
@@ -87,6 +122,12 @@ internal static class DialogueSentences
             var translated = new string[source.Length];
             for (int j = 0; j < source.Length; j++)
                 translated[j] = ReadingSession.CheckTranslation(source[j], answers[next++]);
+            // После разбиения фраза внутри кавычек может выглядеть как отдельное «I …».
+            // Пропускаем всю реплику, если хотя бы в одной её части есть признаки чужой речи.
+            if (narratorGender is "m" or "f" &&
+                !source.Any(s => SpeechMarker.IsMatch(s)) && !translated.Any(s => SpeechMarker.IsMatch(s)))
+                for (int j = 0; j < source.Length; j++)
+                    translated[j] = AgreeWithNarrator(source[j], translated[j], narratorGender);
             result[i] = translated.Contains("") ? "" : string.Join(' ', translated);
         }
         return result;

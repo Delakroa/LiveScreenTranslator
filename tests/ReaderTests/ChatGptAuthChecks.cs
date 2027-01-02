@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Web;
 using LiveScreenTranslator.Cloud;
+using LiveScreenTranslator.Reader;
 
 namespace ReaderTests;
 
@@ -28,6 +29,7 @@ internal static class ChatGptAuthChecks
                 await auth.SignInAsync(-1, token);
                 await first.Callback;
                 Require(auth.IsSignedIn && auth.ActiveIndex == 0 && auth.Accounts.Single().Contains("alex@example.org"));
+                CheckWindowPicker(auth);
                 Require(first.Query["client_id"] == "dynamic_agent_client");
                 Require(first.Query["agent_name_hint"] == "LiveScreenTranslator");
                 Require(first.Query["ext_agent_host_id"]!.StartsWith("urn:uuid:"));
@@ -88,6 +90,37 @@ internal static class ChatGptAuthChecks
             Require(!next.IsSignedIn);
         }
         finally { File.Delete(file); }
+    }
+
+    private static void CheckWindowPicker(ChatGptAuth auth)
+    {
+        // Панель не показываем. Пример и перевод окна не запускаются.
+        using var client = new ChatGptClient(_ => throw new InvalidOperationException("Unexpected API call"));
+        var target = new System.Windows.Window { Title = "Synthetic game" };
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(target).EnsureHandle();
+        var game = Source.Window(hwnd, target.Title);
+        var monitor = game with { IsMonitor = true };
+        var dialog = new ChatGptWindow(auth, client, monitor, null, 8000);
+        try
+        {
+            Require(dialog.WaitMs == 8000 && dialog.Targets.SelectedItem == null &&
+                dialog.Targets.Items.Cast<Source>().All(s => !s.IsMonitor));
+            dialog.Models.ItemsSource = new[] { new CloudModel("test", "Test") };
+            dialog.Models.SelectedIndex = 0;
+            Require(dialog.Test.IsEnabled && !dialog.Allow.IsEnabled);
+            dialog.Deadline.SelectedIndex = 0;
+            Require(dialog.WaitMs == 1000);
+            dialog.Deadline.SelectedIndex = 1;
+            dialog.Targets.ItemsSource = new[] { game };
+            Require(dialog.WaitMs == 3000 && dialog.Targets.SelectedItem == null);
+            dialog.Targets.SelectedItem = game;
+            Require(dialog.Allow.IsEnabled && dialog.ApprovedWindow == null && dialog.Approved == null);
+            target.Title = "Different title";
+            dialog.Allow.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Require(!dialog.Allow.IsEnabled && dialog.ApprovedWindow == null && dialog.Approved == null);
+            Console.WriteLine("OK signed-in window picker, timeouts, monitor exclusion, title change and consent");
+        }
+        finally { dialog.Close(); target.Close(); }
     }
 
     private static void Require(bool valid)

@@ -9,25 +9,22 @@ internal partial class ChatGptWindow : Window
     private const string Sample = "Mira took a deep breath and drew her sword.";
     private readonly ChatGptAuth _auth;
     private readonly ChatGptClient _client;
-    private readonly Source? _window;
     private readonly CancellationTokenSource _stop = new();
     private bool _busy, _closing;
 
     internal CloudModel? Approved { get; private set; }
+    internal Source? ApprovedWindow { get; private set; }
+    internal int WaitMs => Deadline.SelectedIndex switch { 0 => 1000, 2 => 8000, _ => 3000 };
     internal string? SelectedModel => (Models.SelectedItem as CloudModel)?.Id;
 
-    internal ChatGptWindow(ChatGptAuth auth, ChatGptClient client, Source? source, string? preferred)
+    internal ChatGptWindow(ChatGptAuth auth, ChatGptClient client, Source? source, string? preferred, int waitMs)
     {
         InitializeComponent();
         _auth = auth;
         _client = client;
-        _window = source is { IsMonitor: false } ? source : null;
         Example.Text = Sample;
-        Target.Text = _window == null ? "Перевод окна выключен" : $"Окно · {_window.Caption}";
-        Target.ToolTip = Target.Text;
-        Privacy.Text = _window == null
-            ? "Чтобы включить перевод диалогов, закройте эту панель, выберите одно окно и снова нажмите «ChatGPT». Весь монитор переводится только на ПК."
-            : "Кнопка «Разрешить и начать перевод» разрешает до остановки автоматически отправлять в OpenAI распознанные реплики только этого окна, даже в фоне. В них могут быть имена и сообщения чата. Кадры остаются на ПК.";
+        Deadline.SelectedIndex = waitMs switch { 1000 => 0, 8000 => 2, _ => 1 };
+        LoadTargets(source);
         Feedback.Text = "Вход доступен в поддерживаемых странах OpenAI. Россия и Беларусь в список не входят.";
         ShowAccounts();
         SetControls();
@@ -50,6 +47,22 @@ internal partial class ChatGptWindow : Window
         catch (Exception) { Feedback.Text = "Откройте настройки использования в ChatGPT."; }
     }
 
+    private void LoadTargets(Source? selected)
+    {
+        var windows = Source.List().Where(s => !s.IsMonitor).ToArray();
+        Targets.ItemsSource = windows;
+        // Не выбираем первое попавшееся окно даже при единственном варианте.
+        Targets.SelectedItem = windows.FirstOrDefault(s => s == selected);
+    }
+
+    private void RefreshTargetsClick(object sender, RoutedEventArgs e)
+    {
+        LoadTargets(Targets.SelectedItem as Source);
+        SetControls();
+    }
+
+    private void TargetChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => SetControls();
+
     private void SetControls()
     {
         bool connected = _auth.IsSignedIn;
@@ -58,9 +71,16 @@ internal partial class ChatGptWindow : Window
         Accounts.IsEnabled = SignIn.IsEnabled = !_busy && !connected;
         SignOut.IsEnabled = Reload.IsEnabled = Models.IsEnabled = !_busy && connected;
         Test.IsEnabled = !_busy && connected && Models.SelectedItem is CloudModel;
-        Allow.Visibility = _window == null ? Visibility.Collapsed : Visibility.Visible;
-        Allow.IsEnabled = Test.IsEnabled && _window is { IsAlive: true };
-        foreach (var button in new[] { SignIn, SignOut, Test, Reload, Allow })
+        Targets.IsEnabled = RefreshTargets.IsEnabled = Deadline.IsEnabled = !_busy;
+        var window = Targets.SelectedItem as Source;
+        Targets.ToolTip = window?.Caption;
+        bool valid = window?.HasSameCaption() == true;
+        Privacy.Text = window == null
+            ? "Выберите одно окно из списка. Вход и проверка примера не включают захват. Весь монитор переводится только на ПК."
+            : !valid ? "Окно закрыто или переименовано. Нажмите «Обновить окна» и выберите источник заново."
+            : "До остановки OpenAI будет получать распознанные реплики этого окна, даже в фоне. В них могут быть имена и сообщения чата. Словарь может подсказывать род рассказчика. Кадры остаются на ПК.";
+        Allow.IsEnabled = Test.IsEnabled && valid;
+        foreach (var button in new[] { SignIn, SignOut, Test, Reload, Allow, RefreshTargets })
             button.Opacity = button.IsEnabled ? 1 : .45;
     }
 
@@ -120,7 +140,7 @@ internal partial class ChatGptWindow : Window
         Models.SelectedItem = models.FirstOrDefault(m => m.Id == preferred)
             ?? models.FirstOrDefault(m => m.Id == "gpt-6-luna") ?? models.FirstOrDefault();
         Feedback.Text = models.Length == 0 ? "Для этого аккаунта нет доступных моделей."
-            : "Выберите модель. Кнопка «Перевести пример» отправит только одну фразу выше.";
+            : "Захват выключен. Для перевода выберите окно внизу и нажмите «Разрешить и начать перевод».";
     }
 
     private Task LoadModelsAsync(string? preferred) =>
@@ -163,18 +183,12 @@ internal partial class ChatGptWindow : Window
     private void AllowClick(object sender, RoutedEventArgs e)
     {
         if (_busy || !_auth.IsSignedIn || Models.SelectedItem is not CloudModel model) return;
-        if (_window is not { IsAlive: true })
+        if (Targets.SelectedItem is not Source { IsMonitor: false } window || !window.HasSameCaption())
         {
-            Feedback.Text = "Окно закрыто. Выберите источник заново.";
             SetControls();
             return;
         }
-        if (!_window.HasSameCaption())
-        {
-            Feedback.Text = "Заголовок окна изменился. Закройте панель и заново выберите источник.";
-            Allow.IsEnabled = false;
-            return;
-        }
+        ApprovedWindow = window;
         Approved = model;
         DialogResult = true;
     }

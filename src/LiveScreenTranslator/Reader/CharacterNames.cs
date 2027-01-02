@@ -9,10 +9,18 @@ namespace LiveScreenTranslator.Reader;
 // Модели проще согласовать глагол со знакомым именем того же рода.
 internal sealed class CharacterNames
 {
-    private sealed record Entry(string Process, string English, string Russian, string Gender);
+    private sealed record Entry(string Process, string English, string Russian, string Gender, bool Narrator = false);
     private readonly Entry[] _entries;
     internal static readonly CharacterNames Empty = new([]);
-    private CharacterNames(Entry[] entries) => _entries = entries;
+    internal string? NarratorGender { get; }
+
+    private CharacterNames(Entry[] entries)
+    {
+        // Имя рассказчика может склоняться. Эта запись задаёт только род первого лица.
+        _entries = entries.Where(e => !e.Narrator).Take(64).ToArray();
+        if (entries.Where(e => e.Narrator).Take(2).ToArray() is [var narrator])
+            NarratorGender = narrator.Gender;
+    }
 
     internal static CharacterNames Load(Source source)
     {
@@ -41,7 +49,7 @@ internal sealed class CharacterNames
                 e.English is { Length: >= 2 and <= 32 } && char.IsAsciiLetterUpper(e.English[0]) &&
                 e.English.All(char.IsAsciiLetter) && e.Russian is { Length: >= 2 and <= 32 } &&
                 e.Russian.All(c => c is >= 'А' and <= 'я' or 'Ё' or 'ё') &&
-                e.Gender is "f" or "m").Take(64).ToArray());
+                e.Gender is "f" or "m").ToArray());
         }
         catch (JsonException) { return Empty; }
     }
