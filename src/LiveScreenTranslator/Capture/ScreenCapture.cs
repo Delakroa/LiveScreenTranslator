@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
@@ -6,18 +7,44 @@ using Windows.Graphics.Imaging;
 
 namespace LiveScreenTranslator.Capture;
 
+// Единственный буфер кадра переходит от захвата к получателю. При замене в очереди
+// или остановке сеанса возвращаем его в пул с очисткой.
+internal sealed class CapturedFrame(int width, int height) : IDisposable
+{
+    private byte[]? _bytes = ArrayPool<byte>.Shared.Rent(checked(width * height * 4));
+    internal byte[] Bytes => _bytes ?? throw new ObjectDisposedException(nameof(CapturedFrame));
+    internal int Width { get; } = width;
+    internal int Height { get; } = height;
+    internal long Timestamp { get; } = Stopwatch.GetTimestamp();
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _bytes, null) is { } bytes)
+            ArrayPool<byte>.Shared.Return(bytes, clearArray: true);
+    }
+}
+
 internal sealed class ScreenCapture : IDisposable
 {
     private const DirectXPixelFormat Format = DirectXPixelFormat.B8G8R8A8UIntNormalized;
     private const int FrameCount = 2;
     private readonly PeriodicTimer _timer;
-    private readonly Action<byte[], int, int, int> _onFrame;
+    private readonly Action<CapturedFrame> _onFrame;
     private readonly Action<string> _onError;
     private int _stopped;
 
     // Буфер BGRA принадлежит захвату и действителен только до возврата из onFrame.
     internal ScreenCapture(nint target, bool isMonitor,
         Action<byte[], int, int, int> onFrame, Action<string> onError, int intervalMs = 50)
+        : this(target, isMonitor, frame =>
+        {
+            using (frame)
+                onFrame(frame.Bytes, frame.Width, frame.Height, frame.Width * 4);
+        }, onError, intervalMs) { }
+
+    // В этом варианте получатель освобождает кадр после обработки.
+    internal ScreenCapture(nint target, bool isMonitor,
+        Action<CapturedFrame> onFrame, Action<string> onError, int intervalMs)
     {
         _timer = new PeriodicTimer(TimeSpan.FromMilliseconds(intervalMs));
         _onFrame = onFrame;
@@ -104,18 +131,17 @@ internal sealed class ScreenCapture : IDisposable
 
     private void Deliver(SoftwareBitmap bitmap)
     {
-        int stride = checked(bitmap.PixelWidth * 4);
-        int length = checked(stride * bitmap.PixelHeight);
-        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        CapturedFrame? frame = new(bitmap.PixelWidth, bitmap.PixelHeight);
         try
         {
-            bitmap.CopyToBuffer(buffer.AsBuffer(0, length));
-            if (Volatile.Read(ref _stopped) == 0)
-                _onFrame(buffer, bitmap.PixelWidth, bitmap.PixelHeight, stride);
+            bitmap.CopyToBuffer(frame.Bytes.AsBuffer(0, checked(frame.Width * frame.Height * 4)));
+            if (Volatile.Read(ref _stopped) != 0) return;
+            _onFrame(frame);
+            frame = null;
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            frame?.Dispose();
         }
     }
 

@@ -10,7 +10,7 @@ using Windows.Media.Ocr;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record OcrLine(string Text, Int32Rect Bounds);
+internal sealed record OcrLine(string Text, Int32Rect Bounds, int InkHeight = 0);
 
 internal sealed class EnglishOcr
 {
@@ -25,13 +25,13 @@ internal sealed class EnglishOcr
     }
 
     internal async Task<IReadOnlyList<OcrLine>> ReadAsync(
-        byte[] bgra, int width, int height, CancellationToken token)
+        byte[] bgra, int width, int height, CancellationToken token, bool quiet = false)
     {
         token.ThrowIfCancellationRequested();
         if (width <= 0 || height <= 0 || bgra.Length < checked(width * height * 4))
             throw new ArgumentException("Некорректный размер кадра BGRA.", nameof(bgra));
 
-        using var bitmap = Prepare(bgra, width, height);
+        using var bitmap = Prepare(bgra, width, height, quiet);
         token.ThrowIfCancellationRequested();
         var result = await _engine.RecognizeAsync(bitmap).AsTask(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
@@ -42,6 +42,7 @@ internal sealed class EnglishOcr
         foreach (var line in result.Lines)
         {
             var text = new StringBuilder();
+            var heights = new List<int>();
             Rect bounds = Rect.Empty;
             foreach (var word in line.Words)
             {
@@ -57,6 +58,8 @@ internal sealed class EnglishOcr
                     text.Append(' ');
                 text.Append(word.Text);
                 bounds.Union(box);
+                if (word.Text.Any(char.IsAsciiLetterOrDigit))
+                    heights.Add(Math.Max(1, (int)Math.Round(box.Height)));
             }
             Finish();
 
@@ -71,20 +74,73 @@ internal sealed class EnglishOcr
                     int right = Math.Min(width, (int)Math.Ceiling(bounds.Right));
                     int bottom = Math.Min(height, (int)Math.Ceiling(bounds.Bottom));
                     if (right > x && bottom > y)
-                        lines.Add(new OcrLine(value, new Int32Rect(x, y, right - x, bottom - y)));
+                    {
+                        // Наклон строки увеличивает её общую рамку, но не высоту отдельных слов.
+                        heights.Sort();
+                        int ink = heights.Count == 0 ? bottom - y : heights[heights.Count * 2 / 3];
+                        var area = new Int32Rect(x, y, right - x, bottom - y);
+                        lines.Add(MeasureInk(bgra, width, height, new OcrLine(value, area, ink)));
+                    }
                 }
                 bounds = Rect.Empty;
                 text.Clear();
+                heights.Clear();
             }
         }
         return lines;
     }
 
-    private static SoftwareBitmap Prepare(byte[] bgra, int width, int height)
+    // У прямой контрастной строки уточняем видимые границы по кадру.
+    // При наклоне, сложном фоне или нескольких строках оставляем оценку по словам.
+    private static OcrLine MeasureInk(byte[] bgra, int width, int height, OcrLine line)
+    {
+        var box = line.Bounds;
+        int ink = line.InkHeight;
+        if (ink < 7 || box.Height > ink * 1.2) return line;
+        int margin = Math.Clamp(ink / 5, 3, 10);
+        int top = box.Y - margin, bottom = box.Y + box.Height + margin;
+        if (top < 1 || bottom >= height || bottom - top > 256) return line;
+
+        Span<int> rows = stackalloc int[bottom - top];
+        rows.Clear();
+        int step = Math.Max(1, box.Width / 160), samples = 0, usable = 0;
+        for (int x = box.X; x < box.X + box.Width; x += step)
+        {
+            samples++;
+            int above = Brightness(x, top - 1), below = Brightness(x, bottom);
+            if (Math.Abs(above - below) > 40) continue;
+            usable++;
+            int background = (above + below) / 2;
+            for (int y = top; y < bottom; y++)
+                if (Math.Abs(Brightness(x, y) - background) >= 80)
+                    rows[y - top]++;
+        }
+        if (usable < samples * .75) return line;
+        int minimum = Math.Max(2, usable / 70);
+        int first = 0, last = rows.Length - 1;
+        while (first <= last && rows[first] < minimum) first++;
+        while (last >= first && rows[last] < minimum) last--;
+        int measured = last - first + 1;
+        if (first == 0 || last == rows.Length - 1 || Math.Abs(measured - ink) > Math.Max(2, ink / 5))
+            return line;
+        box.Y = top + first;
+        box.Height = measured;
+        return line with { Bounds = box, InkHeight = measured };
+
+        int Brightness(int x, int y)
+        {
+            int i = 4 * (y * width + x);
+            return (bgra[i] + 2 * bgra[i + 1] + bgra[i + 2]) >> 2;
+        }
+    }
+
+    private static SoftwareBitmap Prepare(byte[] bgra, int width, int height, bool quiet)
     {
         // Увеличиваем мелкий текст в небольших окнах, не раздувая кадры целого монитора.
         double limit = (double)OcrEngine.MaxImageDimension / Math.Max(width, height);
         double scale = Math.Min(limit, width <= 1280 && height <= 800 ? 2 : 1);
+        if (scale == 1 && quiet)
+            return Grayscale(bgra, width, height);
         if (scale == 1)
             return SoftwareBitmap.CreateCopyFromBuffer(bgra.AsBuffer(0, width * height * 4),
                 BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Ignore);
@@ -104,5 +160,22 @@ internal sealed class EnglishOcr
         {
             ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
+    }
+
+    private static SoftwareBitmap Grayscale(byte[] pixels, int width, int height)
+    {
+        int size = checked(width * height);
+        var buffer = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            for (int j = 0; j < size; j++)
+            {
+                int i = j * 4;
+                buffer[j] = (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
+            }
+            return SoftwareBitmap.CreateCopyFromBuffer(buffer.AsBuffer(0, size),
+                BitmapPixelFormat.Gray8, width, height, BitmapAlphaMode.Ignore);
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 }

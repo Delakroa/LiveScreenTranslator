@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
@@ -6,26 +5,25 @@ using LiveScreenTranslator.Capture;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, bool Pending, long ElapsedMs);
+internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount);
+internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs);
 
 internal sealed class ReadingSession : IDisposable
 {
-    private sealed record Frame(byte[] Bytes, int Width, int Height, long Timestamp) : IDisposable
-    {
-        public void Dispose() => ArrayPool<byte>.Shared.Return(Bytes, clearArray: true);
-    }
-
     private readonly CancellationTokenSource _stop = new();
     private readonly ScreenCapture _capture;
     private readonly Action<Reading> _onResult;
     private readonly Action<string> _onError;
-    private readonly Channel<Frame> _frames = Channel.CreateBounded<Frame>(
+    private readonly Channel<CapturedFrame> _frames = Channel.CreateBounded<CapturedFrame>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest }, old => old.Dispose());
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly string? _enginePath;
     private readonly bool _quiet;
+    private bool _glossary, _joinDialogues;
+    private TextBlockGroup[] _groups = [];
+    private readonly Dictionary<string, string> _terms = new(StringComparer.Ordinal);
     private IReadOnlyList<OcrLine> _lines = [];
     private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
@@ -33,21 +31,20 @@ internal sealed class ReadingSession : IDisposable
     private int _disposed;
 
     internal ReadingSession(Source target, string? enginePath, Action<Reading> onResult, Action<string> onError,
-        bool quiet = false)
+        bool quiet = false, bool glossary = false, bool joinDialogues = true)
     {
         _enginePath = enginePath;
         _quiet = quiet;
+        _glossary = glossary && enginePath != null;
+        _joinDialogues = joinDialogues && enginePath != null;
         _onResult = onResult;
         _onError = onError;
         _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail, intervalMs: quiet ? 500 : 200);
         _ = Task.Run(RunAsync);
     }
 
-    private void Enqueue(byte[] pixels, int width, int height, int stride)
+    private void Enqueue(CapturedFrame frame)
     {
-        int length = checked(stride * height);
-        var frame = new Frame(ArrayPool<byte>.Shared.Rent(length), width, height, Stopwatch.GetTimestamp());
-        Buffer.BlockCopy(pixels, 0, frame.Bytes, 0, length);
         if (!_frames.Writer.TryWrite(frame))
             frame.Dispose();
     }
@@ -75,10 +72,11 @@ internal sealed class ReadingSession : IDisposable
 
     private async Task ObserveAsync(CancellationToken token)
     {
-        Frame? previous = null;
+        CapturedFrame? previous = null;
         try
         {
             var ocr = new EnglishOcr();
+            var heights = new TextHeightTracker();
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
             {
                 // Один кадр остаётся в памяти до следующего сравнения, включая паузы на статичном экране.
@@ -90,9 +88,9 @@ internal sealed class ReadingSession : IDisposable
                         IsSameFrame(last.Bytes, frame.Bytes, frame.Width, frame.Height))
                         continue;
                 }
-                var raw = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token);
+                var raw = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token, _quiet);
                 bool sameSize = _width == frame.Width && _height == frame.Height;
-                var lines = sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw;
+                var lines = heights.Track(sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw, !sameSize);
                 var backgrounds = lines.Select(line =>
                     CaptionBackdrop.Sample(frame.Bytes, frame.Width, frame.Height, line.Bounds)).ToArray();
                 bool unchanged = sameSize && _lines.SequenceEqual(lines);
@@ -106,14 +104,14 @@ internal sealed class ReadingSession : IDisposable
                 }
                 lock (_gate)
                 {
-                    _lines = lines;
+                    if (!unchanged) _lines = lines;
                     _backgrounds = backgrounds;
                     _width = frame.Width;
                     _height = frame.Height;
                     _timestamp = frame.Timestamp;
-                    Publish();
                     if (!unchanged)
-                        _changes.Writer.TryWrite(true);
+                        GroupLines();
+                    Publish();
                 }
             }
         }
@@ -128,12 +126,46 @@ internal sealed class ReadingSession : IDisposable
         finally { previous?.Dispose(); }
     }
 
+    internal void SetOptions(bool glossary, bool joinDialogues)
+    {
+        lock (_gate)
+        {
+            if (_enginePath == null || Volatile.Read(ref _disposed) != 0)
+                return;
+            _glossary = glossary;
+            _joinDialogues = joinDialogues;
+            if (_width == 0) return;
+            _timestamp = Stopwatch.GetTimestamp();
+            GroupLines();
+            Publish();
+        }
+    }
+
+    private void GroupLines()
+    {
+        _groups = _joinDialogues ? DialogueGrouping.Group(_lines) :
+            _lines.Select(l => new TextBlockGroup(l.Text, [l])).ToArray();
+        _terms.Clear();
+        if (_glossary)
+            foreach (var group in _groups)
+                if (group.Lines.Length == 1 && GameGlossary.Lookup(group.Text) is string term)
+                    _terms[group.Text] = term;
+        if (_enginePath != null && _groups.Any(NeedsModel))
+            _changes.Writer.TryWrite(true);
+    }
+
+    private bool NeedsModel(TextBlockGroup group) =>
+        !_terms.ContainsKey(group.Text) && !_cache.ContainsKey(group.Text);
+
     private async Task TranslateAsync(CancellationToken token)
     {
         if (_enginePath is null)
             return;
         try
         {
+            // Пока на экране только знакомые команды, запуск модели не нужен.
+            if (!await _changes.Reader.WaitToReadAsync(token)) return;
+            token.ThrowIfCancellationRequested();
             using var model = new LocalModel(_enginePath, _quiet);
             await model.WaitAsync(token);
             await foreach (var change in _changes.Reader.ReadAllAsync(token))
@@ -143,8 +175,7 @@ internal sealed class ReadingSession : IDisposable
                     string[] batch;
                     lock (_gate)
                     {
-                        batch = _lines.Select(line => line.Text).Distinct()
-                            .Where(text => !_cache.ContainsKey(text)).Take(8).ToArray();
+                        batch = _groups.Where(NeedsModel).Select(g => g.Text).Distinct().Take(8).ToArray();
                     }
                     if (batch.Length == 0)
                         break;
@@ -157,12 +188,12 @@ internal sealed class ReadingSession : IDisposable
                         // Оставляем текущие надписи даже на густо заполненном экране.
                         if (_cache.Count > 512)
                         {
-                            var current = _lines.Select(line => line.Text).ToHashSet();
+                            var current = _groups.Select(g => g.Text).ToHashSet();
                             foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
                                 _cache.Remove(key);
                         }
                         // Ответ старому кадру может пригодиться только для совпавших строк нового.
-                        if (_lines.Any(l => batch.Contains(l.Text)))
+                        if (_groups.Any(g => batch.Contains(g.Text) && !_terms.ContainsKey(g.Text)))
                             Publish();
                     }
                 }
@@ -190,10 +221,28 @@ internal sealed class ReadingSession : IDisposable
     {
         if (_stop.IsCancellationRequested)
             return;
-        bool pending = _enginePath != null && _lines.Any(l => !_cache.ContainsKey(l.Text));
-        var lines = _lines.Select((l, i) =>
-            new TranslatedLine(l.Text, _cache.GetValueOrDefault(l.Text, ""), l.Bounds, _backgrounds[i])).ToArray();
-        _onResult(new Reading(_width, _height, lines, pending, (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds));
+        bool pending = _enginePath != null && _groups.Any(NeedsModel);
+        var rows = new List<Readout>(_groups.Length);
+        var lines = new List<TranslatedLine>(_lines.Count);
+        var backgrounds = new Dictionary<OcrLine, CaptionBackdrop>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < _lines.Count; ++i)
+            backgrounds[_lines[i]] = _backgrounds[i];
+        foreach (var group in _groups)
+        {
+            bool term = _terms.TryGetValue(group.Text, out var match);
+            string translation = match ?? _cache.GetValueOrDefault(group.Text, "");
+            rows.Add(new Readout(group.Text, translation, term, group.Lines.Length));
+            var parts = DialogueLayout.Split(translation, group.Lines);
+            // Если одна фраза короче числа строк, закрываем остаток оригинала тем же фоном.
+            for (int i = 0; i < group.Lines.Length; i++)
+            {
+                var line = group.Lines[i];
+                lines.Add(new TranslatedLine(line.Text, parts[i], line.Bounds, backgrounds[line],
+                    line.InkHeight, MaskOnly: translation.Length > 0 && parts[i].Length == 0));
+            }
+        }
+        _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
+            (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds));
     }
 
     private void Fail(string message)

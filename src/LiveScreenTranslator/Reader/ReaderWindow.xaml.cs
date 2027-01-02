@@ -15,7 +15,6 @@ internal partial class ReaderWindow : Window
     private ReaderOverlay? _overlay;
     private Source? _target;
     private Reading? _result;
-    private Reading? _raw;
     private WindowFit? _fit;
     private long _nextAdviceCheck;
     private bool _exclusive;
@@ -26,7 +25,7 @@ internal partial class ReaderWindow : Window
     internal ReaderWindow()
     {
         InitializeComponent();
-        SizeLabel.Text = _textSize.ToString();
+        SizeLabel.Text = "Авто";
         if (!LocalModel.Available)
         {
             Mode.Text = "Только распознавание  ·  Без модели";
@@ -36,6 +35,8 @@ internal partial class ReaderWindow : Window
             ShowOverlay.IsEnabled = false;
             Glossary.IsChecked = false;
             Glossary.IsEnabled = false;
+            Dialogues.IsChecked = false;
+            Dialogues.IsEnabled = false;
         }
         SourceInitialized += (_, _) =>
         {
@@ -111,7 +112,8 @@ internal partial class ReaderWindow : Window
                         ShowReading(reading);
                 }),
                 error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }),
-                quiet: Quiet.IsChecked == true);
+                quiet: Quiet.IsChecked == true, glossary: Glossary.IsChecked == true,
+                joinDialogues: Dialogues.IsChecked == true);
             _hotkey = RegisterHotKey(Desktop.Handle(this), StopKey, 0x4003, 'T');
             HotkeyText.Text = _hotkey ? "Ctrl + Alt + T   ·   Стоп" : "Остановка кнопкой";
             Status.Text = "Жду первый кадр…";
@@ -131,43 +133,32 @@ internal partial class ReaderWindow : Window
 
     private void ShowReading(Reading reading)
     {
-        _raw = reading;
-        if (Glossary.IsChecked == true && Glossary.IsEnabled)
-            reading = reading with { Lines = reading.Lines.Select(line =>
-                GameGlossary.Lookup(line.Original) is string term
-                    ? line with { Translation = term, FromGlossary = true }
-                    : line).ToArray() };
         bool updateTable = _result == null || _result.Pending != reading.Pending ||
-            !_result.Lines.Select(RowKey).SequenceEqual(reading.Lines.Select(RowKey));
-        static (string, string, bool) RowKey(TranslatedLine line) =>
-            (line.Original, line.Translation, line.FromGlossary);
+            !_result.Rows.SequenceEqual(reading.Rows);
         _result = reading;
         if (updateTable)
         {
-            Rows.ItemsSource = reading.Lines.Select(line => new
+            Rows.ItemsSource = reading.Rows.Select(line => new
             {
                 line.Original,
-                GlossaryMark = line.FromGlossary ? Visibility.Visible : Visibility.Collapsed,
+                Badge = line.FromGlossary ? "словарь" : line.LineCount > 1 ? "реплика" : "",
                 Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
             }).ToArray();
         }
         Blank.Visibility = reading.Lines.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Hint.Text = "Пока нет английских строк";
         Detail.Text = "Попробуйте набрать фразу или увеличить размер текста в окне.";
-        int count = reading.Lines.Count(l => l.Translation.Length > 0);
+        int count = reading.Rows.Count(l => l.Translation.Length > 0);
         Status.Text = reading.Pending ? "Перевожу на ПК…" :
             !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
             reading.Lines.Length == 0 ? "Захват включён" :
-            $"Переведено {count} из {reading.Lines.Length}   ·   {reading.ElapsedMs} мс";
+            $"Переведено {count} из {reading.Rows.Length}   ·   {reading.ElapsedMs} мс";
         Status.ToolTip = "Время обработки последнего изменившегося кадра без ожидания захвата и вывода.";
         Paint();
     }
 
-    private void GlossaryClick(object sender, RoutedEventArgs e)
-    {
-        if (_raw != null)
-            ShowReading(_raw);
-    }
+    private void TranslationOptionsClick(object sender, RoutedEventArgs e) =>
+        _session?.SetOptions(Glossary.IsChecked == true, Dialogues.IsChecked == true);
 
     private void SmallerClick(object sender, RoutedEventArgs e) => ChangeSize(-2);
     private void LargerClick(object sender, RoutedEventArgs e) => ChangeSize(2);
@@ -256,7 +247,7 @@ internal partial class ReaderWindow : Window
             _overlay?.Hide();
             return;
         }
-        var lines = _result.Lines.Where(l => l.Translation.Length > 0);
+        var lines = _result.Lines.Where(l => l.Translation.Length > 0 || l.MaskOnly);
         nint foreground = Source.GetForegroundWindow();
         if (_target.IsMonitor && WindowState != WindowState.Minimized)
         {
@@ -305,7 +296,6 @@ internal partial class ReaderWindow : Window
         _exclusive = false;
         _nextAdviceCheck = 0;
         Advice.Visibility = Visibility.Collapsed;
-        _raw = null;
         if (_target is { IsMonitor: true })
             Desktop.SetWindowDisplayAffinity(Desktop.Handle(this), 0);
         _target = null;

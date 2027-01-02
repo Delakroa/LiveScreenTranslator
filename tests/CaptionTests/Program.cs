@@ -65,6 +65,29 @@ internal static class Program
         }
         Console.WriteLine($"PASS: {checks.Length} translation checks");
         VerifyPresentation();
+        DialogueChecks.Verify();
+        VerifyHeight();
+    }
+
+    private static void VerifyHeight()
+    {
+        var tracker = new TextHeightTracker();
+        OcrLine label = new("The forest gate", new Int32Rect(524, 345, 440, 66), 53);
+        tracker.Track([label], true);
+        foreach (int h in new[] { 52, 66, 116, 52, 93, 66 })
+        {
+            var sample = label with { Bounds = new Int32Rect(472, 429, 432, h), InkHeight = h };
+            if (tracker.Track([sample], false).Single().InkHeight != 53)
+                throw new InvalidOperationException("Text height drifted");
+        }
+        if (tracker.Track([], false).Count != 0 ||
+            tracker.Track([label with { InkHeight = 72 }], false).Single().InkHeight != 53)
+            throw new InvalidOperationException("Transient OCR loss");
+        var bigger = label with { Bounds = new Int32Rect(520, 360, 660, 99), InkHeight = 80 };
+        if (tracker.Track([bigger], false).Single().InkHeight != 80 ||
+            tracker.Track([label], true).Single().InkHeight != 53)
+            throw new InvalidOperationException("Real change of scale");
+        Console.WriteLine("PASS: text height, movement, OCR loss and scaling");
     }
 
     private static void VerifyPresentation()

@@ -42,13 +42,15 @@ internal sealed class CaptionBackdrop
         int columns = Math.Clamp((right - left + 7) / 8, 1, 64);
         var edges = new Color[columns * 2];
         int step = Math.Max(1, (right - left) / (3 * columns));
+        // Засечки и обводка иногда выходят за прямоугольник OCR на несколько пикселей.
+        int inset = Math.Clamp((bottom - top) / 8, 2, 7);
 
         for (int i = 0; i < columns; i++)
         {
             int x = left + (int)((2L * i + 1) * (right - left) / (2 * columns));
             // У края кадра повторяем доступную полосу вместо пикселей самих букв.
-            if (top > 0) edges[i] = ReadBand(x, top - 1, -1);
-            if (bottom < height) edges[i + columns] = ReadBand(x, bottom, 1);
+            if (top > 0) edges[i] = ReadBand(x, top - 1 - inset, -1);
+            if (bottom < height) edges[i + columns] = ReadBand(x, bottom + inset, 1);
             if (top == 0 && bottom == height)
             {
                 // Если текст занимает всю высоту, пробуем ближайшие боковые поля.
