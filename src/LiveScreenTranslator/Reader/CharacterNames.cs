@@ -11,15 +11,28 @@ internal sealed class CharacterNames
 {
     private sealed record Entry(string Process, string English, string Russian, string Gender, bool Narrator = false);
     private readonly Entry[] _entries;
+    private readonly Entry? _narrator;
     internal static readonly CharacterNames Empty = new([]);
-    internal string? NarratorGender { get; }
+    internal string? NarratorGender => _narrator?.Gender;
 
     private CharacterNames(Entry[] entries)
     {
-        // Имя рассказчика может склоняться. Эта запись задаёт только род первого лица.
+        // Имя рассказчика может склоняться. Учитываем его в подписи, но не как псевдоним в тексте.
         _entries = entries.Where(e => !e.Narrator).Take(64).ToArray();
         if (entries.Where(e => e.Narrator).Take(2).ToArray() is [var narrator])
-            NarratorGender = narrator.Gender;
+            _narrator = narrator;
+    }
+
+    internal (string? Gender, string? Russian) Speaker(string name)
+    {
+        Entry? match = string.Equals(_narrator?.English, name, StringComparison.OrdinalIgnoreCase) ? _narrator : null;
+        foreach (var e in _entries)
+        {
+            if (!string.Equals(e.English, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null && (match.Gender != e.Gender || match.Russian != e.Russian)) return default;
+            match = e;
+        }
+        return (match?.Gender, match?.Russian);
     }
 
     internal static CharacterNames Load(Source source)

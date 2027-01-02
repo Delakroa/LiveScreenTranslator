@@ -15,6 +15,7 @@ internal sealed class DialoguePreview
         var first = group.Lines[0].Bounds;
         var key = (first.X, first.Y);
         if (waiting && group.Lines.Length > 1 && previous._shown.TryGetValue(key, out var old) &&
+            old.Group.Hint.Speaker == group.Hint.Speaker && old.Group.Hint.Gender == group.Hint.Gender &&
             group.Text.StartsWith(old.Group.Text, StringComparison.Ordinal))
         {
             for (int i = 0; i < Math.Min(group.Lines.Length, old.Group.Lines.Length); i++)

@@ -61,6 +61,13 @@ internal static class ParagraphChecks
         Check(tracker.Track([page[2], marker], true)[1].Text == marker.Text, "no invented punctuation");
         var button = Row("before the guards arrived [V]", 3, 455);
         Check(tracker.Track([page[2], button], false)[1].Text == button.Text, "button is not a continuation marker");
+        var male = Row("Mr. Hall: I found a coin.", 0, 500);
+        var female = Row("Mrs. Hall: I found a coin.", 0, 515);
+        tracker.Track([male, page[1]], true);
+        Check(tracker.Track([female, page[1]], false)[0].Text == female.Text && !tracker.NeedsConfirmation,
+            "speaker label changes immediately");
+        Check(tracker.Track([page[2], Row("before the rain.▼", 3, 340)], true)[1].Text == "before the rain.",
+            "attached triangle after punctuation");
         foreach (var ending in new[] { "home.", "Go!", "here?”", "why!?”", "the old tower." })
         {
             var shortLine = Row(ending, 3, 712);

@@ -5,7 +5,7 @@ using LiveScreenTranslator.Capture;
 namespace LiveScreenTranslator.Reader;
 
 internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt,
-    bool FromCloud = false);
+    bool FromCloud = false, string? Speaker = null, string? Gender = null);
 internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs,
     string? CloudNotice = null, long PadStamp = 0, bool CloudDisabled = false, string? LocalNotice = null,
     bool CapturePaused = false)
@@ -29,8 +29,9 @@ internal sealed class ReadingSession : IDisposable
     private bool _capturePaused;
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
     private readonly object _gate = new();
-    private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _fromCloud = new(StringComparer.Ordinal);
+    private readonly Dictionary<TranslationKey, string> _cache = [];
+    private readonly HashSet<TranslationKey> _fromCloud = [];
+    private SpeakerContext? _speakers;
     private readonly DialogueCloud? _cloud;
     internal bool HasCloud => _cloud != null;
     private readonly string? _enginePath;
@@ -85,6 +86,7 @@ internal sealed class ReadingSession : IDisposable
             _frames.Writer.TryWrite(new(null, Interlocked.Increment(ref _captureEpoch), 0));
             _cloud?.CancelAll();
             _sourceGroups = _groups = [];
+            _speakers = null;
             _plans = [];
             _lines = [];
             _backgrounds = [];
@@ -246,6 +248,7 @@ internal sealed class ReadingSession : IDisposable
             {
                 _cache.Clear();
                 _fromCloud.Clear();
+                _speakers = null;
             }
             _glossary = glossary;
             _joinDialogues = joinDialogues;
@@ -259,8 +262,16 @@ internal sealed class ReadingSession : IDisposable
 
     private void GroupLines()
     {
-        _sourceGroups = _joinDialogues ? DialogueGrouping.Group(_lines) :
+        _sourceGroups = _joinDialogues ? DialogueGrouping.Group(_lines, _glossary) :
             _lines.Select(l => new TextBlockGroup(l.Text, [l])).ToArray();
+        if (_glossary && _sourceGroups.Length > 0)
+        {
+            // На мониторе могут сменяться разные программы. Не переносим сведения между кадрами.
+            if (_source.IsMonitor || _padStamp != 0) _speakers = null;
+            var hints = (_speakers ??= new SpeakerContext(_names)).Resolve(_sourceGroups);
+            for (int i = 0; i < hints.Length; i++)
+                _sourceGroups[i] = _sourceGroups[i] with { Hint = hints[i] };
+        }
         _tail = _joinDialogues
             ? DialogueTail.Observe(_sourceGroups, _tail, Environment.TickCount64, _quiet)
             : null;
@@ -270,30 +281,29 @@ internal sealed class ReadingSession : IDisposable
     private void PreparePlans()
     {
         _groups = DialogueFallback.Expand(_sourceGroups, _cache, _fromCloud);
-        _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
+        _plans = _groups.Select(g => TranslationPlan.Create(g, _glossary)).ToArray();
         if (_enginePath == null || Volatile.Read(ref _disposed) != 0) return;
         // При повторном разборе группы её фрагменты обрабатываются только на ПК.
-        _cloud?.Update(_plans.Where((p, i) => !_groups[i].IsFallback && NeedsModel(p)),
-            _padStamp, _glossary ? _names.NarratorGender : null);
+        _cloud?.Update(_plans.Where((p, i) => !_groups[i].IsFallback && NeedsModel(p)), _padStamp);
         if (!_localUnavailable && _plans.Any(NeedsLocal)) _changes.Writer.TryWrite(true);
     }
 
     private bool NeedsModel(TranslationPlan plan) =>
-        plan.Term == null && !_cache.ContainsKey(plan.ModelText);
+        plan.Term == null && !_cache.ContainsKey(plan.Key);
 
-    private bool NeedsLocal(TranslationPlan plan) => NeedsModel(plan) && _cloud?.Pending(plan.ModelText) != true;
+    private bool NeedsLocal(TranslationPlan plan) => NeedsModel(plan) && _cloud?.Pending(plan.Key) != true;
 
     private bool Waiting(TranslationPlan plan) => NeedsModel(plan) &&
-        (!_localUnavailable || _cloud?.Pending(plan.ModelText) == true);
+        (!_localUnavailable || _cloud?.Pending(plan.Key) == true);
 
     // Вызывается под _gate. В случае ошибки тот же план забирает локальный движок.
-    private void CompleteCloud(string text, string answer)
+    private void CompleteCloud(TranslationKey key, string answer)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         if (answer.Length > 0)
         {
-            _cache[text] = answer;
-            _fromCloud.Add(text);
+            _cache[key] = answer;
+            _fromCloud.Add(key);
         }
         PreparePlans();
         TrimCache();
@@ -303,10 +313,10 @@ internal sealed class ReadingSession : IDisposable
     private void TrimCache()
     {
         if (_cache.Count <= 512) return;
-        var current = _plans.Select(p => p.ModelText).ToHashSet();
+        var current = _plans.Select(p => p.Key).ToHashSet();
         // Иначе очистка кеша снова запустит неудачную склейку на следующем кадре.
-        current.UnionWith(_sourceGroups.Where(g => g.Lines.Length > 1).Select(g => g.Text));
-        foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
+        current.UnionWith(_sourceGroups.Where(g => g.Lines.Length > 1).Select(g => g.DialogueKey));
+        foreach (var key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
         {
             _cache.Remove(key);
             _fromCloud.Remove(key);
@@ -353,20 +363,20 @@ internal sealed class ReadingSession : IDisposable
             {
                 while (!token.IsCancellationRequested)
                 {
-                    string[] batch;
+                    TranslationKey[] batch;
                     bool useGlossary;
                     int delay = 0;
                     lock (_gate)
                     {
                         useGlossary = _glossary;
                         long now = Environment.TickCount64;
-                        var ready = new List<string>(8);
+                        var ready = new List<TranslationKey>(8);
                         foreach (var plan in _plans)
                         {
                             if (!NeedsLocal(plan)) continue;
                             int wait = _tail?.Remaining(plan.ModelText, now) ?? 0;
                             if (wait > 0) delay = wait;
-                            else if (!ready.Contains(plan.ModelText)) ready.Add(plan.ModelText);
+                            else if (!ready.Contains(plan.Key)) ready.Add(plan.Key);
                             if (ready.Count == 8) break;
                         }
                         batch = ready.ToArray();
@@ -389,15 +399,15 @@ internal sealed class ReadingSession : IDisposable
                         bool relevant = false;
                         for (int i = 0; i < batch.Length; ++i)
                         {
-                            if (!_plans.Any(p => NeedsLocal(p) && p.ModelText == batch[i]))
+                            if (!_plans.Any(p => NeedsLocal(p) && p.Key == batch[i]))
                                 continue;
-                            _cache[batch[i]] = CheckTranslation(batch[i], answers[i]);
+                            _cache[batch[i]] = CheckTranslation(batch[i].Text, answers[i]);
                             relevant = true;
                         }
                         if (!relevant) continue;
 
                         // Новый план попадёт в следующую итерацию даже на неподвижном кадре.
-                        if (_groups.Any(g => g.Lines.Length > 1 && batch.Contains(g.Text)))
+                        if (_groups.Any(g => g.Lines.Length > 1 && batch.Contains(g.DialogueKey)))
                             PreparePlans();
 
                         TrimCache();
@@ -433,9 +443,9 @@ internal sealed class ReadingSession : IDisposable
         {
             var group = _groups[j];
             var plan = _plans[j];
-            string translation = plan.Term ?? plan.Resolve(_cache.GetValueOrDefault(plan.ModelText, ""));
+            string translation = plan.Render(group, _cache.GetValueOrDefault(plan.Key, ""));
             rows.Add(new Readout(group.Text, translation, plan.Term is { Length: > 0 }, group.Lines.Length, plan.Prompt != null,
-                plan.Term == null && _fromCloud.Contains(plan.ModelText)));
+                plan.Term == null && _fromCloud.Contains(plan.Key), plan.Speaker, plan.Gender));
             var parts = DialogueLayout.Split(translation, group.Lines);
             if (_joinDialogues && _enginePath != null)
                 nextPreview.Track(_preview, group, parts, Waiting(plan));
@@ -475,20 +485,27 @@ internal static class DialogueFallback
 {
     // В кеше хранятся уже проверенные ответы. Отсутствие ключа означает ожидание,
     // а пустое значение — что модель не вернула пригодного перевода.
-    internal static TextBlockGroup[] Expand(TextBlockGroup[] groups, IReadOnlyDictionary<string, string> cache,
-        IReadOnlySet<string>? acceptedCloud = null)
+    internal static TextBlockGroup[] Expand(TextBlockGroup[] groups, IReadOnlyDictionary<TranslationKey, string> cache,
+        IReadOnlySet<TranslationKey>? acceptedCloud = null)
     {
         List<TextBlockGroup>? expanded = null;
         for (int i = 0; i < groups.Length; i++)
         {
             var group = groups[i];
-            if (group.Lines.Length > 1 && acceptedCloud?.Contains(group.Text) != true &&
-                cache.TryGetValue(group.Text, out var answer) &&
+            if (group.Lines.Length > 1 && acceptedCloud?.Contains(group.DialogueKey) != true &&
+                cache.TryGetValue(group.DialogueKey, out var answer) &&
                 NeedsSeparateLines(group, answer))
             {
                 expanded ??= [.. groups.Take(i)];
-                foreach (var line in group.Lines)
-                    expanded.Add(new TextBlockGroup(line.Text, [line], IsFallback: true));
+                for (int j = 0; j < group.Lines.Length; j++)
+                {
+                    var line = group.Lines[j];
+                    var hint = group.Hint with { Label = null, Body = null };
+                    if (j == 0 && group.Hint.Label != null &&
+                        SpeakerContext.TrySplit(line.Text, out _, out var body))
+                        hint = group.Hint with { Body = body };
+                    expanded.Add(new TextBlockGroup(line.Text, [line], IsFallback: true) { Hint = hint });
+                }
             }
             else
                 expanded?.Add(group);
@@ -503,7 +520,7 @@ internal static class DialogueFallback
             return true;
 
         // Короткие переводы могут быть лаконичными. Проверяем резкое сокращение длинных фраз.
-        int letters = group.Text.Count(char.IsLetterOrDigit);
+        int letters = group.DialogueKey.Text.Count(char.IsLetterOrDigit);
         return letters >= 48 && answer.Count(char.IsLetterOrDigit) * 3 <= letters;
     }
 }

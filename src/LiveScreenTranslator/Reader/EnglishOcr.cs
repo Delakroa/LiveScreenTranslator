@@ -228,6 +228,9 @@ internal sealed class EnglishOcr
         return bands >= 3;
     }
 
+    internal static byte LightInk(ReadOnlySpan<byte> pixels, int i) =>
+        (byte)Math.Clamp(4 * (Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2])) - 116), 0, 255);
+
     internal static void ConvertGray(ReadOnlySpan<byte> pixels, Span<byte> gray, bool lightText)
     {
         int j = 0;
@@ -248,7 +251,7 @@ internal sealed class EnglishOcr
         {
             int i = j * 4;
             gray[j] = lightText
-                ? (byte)Math.Clamp(4 * (Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2])) - 116), 0, 255)
+                ? LightInk(pixels, i)
                 : (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
         }
 

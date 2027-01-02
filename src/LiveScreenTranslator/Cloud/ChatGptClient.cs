@@ -54,9 +54,9 @@ internal sealed class ChatGptClient : ICloudTranslator, IDisposable
     {
         string? gender = narratorGender switch { "m" => "мужской", "f" => "женский", _ => null };
         if (gender == null) return Instructions;
-        return Instructions + $" В повествовании от первого лица у рассказчика {gender} род. " +
-            "Согласуй с ним формы для «я». В прямой речи учитывай, кто говорит. " +
-            "Не переноси род рассказчика на других персонажей.";
+        return Instructions + $" У говорящего в этой реплике {gender} род. " +
+            "Согласуй с ним формы для «я». В прямой речи внутри реплики учитывай, кто говорит. " +
+            "Не переноси род говорящего на других персонажей.";
     }
 
     public async Task<string> TranslateAsync(string model, string english, CancellationToken token,

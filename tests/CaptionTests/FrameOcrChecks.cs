@@ -5,6 +5,7 @@ internal static class FrameOcrChecks
 {
     internal static void Verify()
     {
+        VerifyMarker();
         foreach (string key in new[] { "[E]", "[X]", "[2]", "[Space]", "[F2] + [Q]" })
             foreach (bool glossary in new[] { true, false })
                 Check(TranslationPlan.Create(key, glossary) is { Term: "", Prompt: null }, "isolated control");
@@ -17,9 +18,9 @@ internal static class FrameOcrChecks
         after[40 * 540] = 1;
         var band = OcrBand.Changes(before, after, 10, 1000);
         Check(band == new OcrBand(456, 541), "outer changed rows");
-        Check(FrameOcr.SamePixels(Row(450), before, after, 10), "unchanged neighbor on same row");
+        Check(FrameOcr.SamePixels(Row(450).Bounds, before, after, 10), "unchanged neighbor on same row");
         after[40 * 456 + 4] = 1;
-        Check(!FrameOcr.SamePixels(Row(450), before, after, 10), "changed text bounds");
+        Check(!FrameOcr.SamePixels(Row(450).Bounds, before, after, 10), "changed text bounds");
         OcrLine[] lines = [Row(340), Row(380), Row(603), Row(800)];
         Check(band.Expand(1000, lines) == new OcrBand(330, 643), "keep neighbors whole");
         Check(new OcrBand(0, 1).Expand(1000, []) == new OcrBand(0, 65), "clip top");
@@ -47,6 +48,106 @@ internal static class FrameOcrChecks
         static void Check(bool success, string reason)
         {
             if (!success) throw new InvalidOperationException(reason);
+        }
+    }
+
+    private static void VerifyMarker()
+    {
+        const int width = 340, height = 150;
+        var line = new OcrLine("Wait for me.", new(20, 40, 180, 30), 30);
+        var neighbor = new OcrLine("Another line", new(20, 110, 150, 25), 25);
+        foreach (bool dark in new[] { false, true })
+        {
+            byte paper = dark ? (byte)230 : (byte)20, ink = dark ? (byte)20 : (byte)230;
+            var clean = new byte[width * height * 4];
+            Array.Fill(clean, paper);
+            for (int x = 20; x < 190; x += 8)
+                for (int y = 40; y < 70; y++)
+                    Paint(clean, x, y, ink);
+            for (int x = 196; x < 200; x++)
+                for (int y = 66; y < 70; y++)
+                    Paint(clean, x, y, ink);
+
+            var shown = clean.ToArray();
+            Draw(shown, 195, 59, ink);
+            var changes = OcrBand.Changes(clean, shown, width, height);
+            var marker = Find(line, clean, shown) ?? throw new InvalidOperationException("Missing triangle");
+            Check(marker.OnlyChange(clean, shown, width, changes), "only marker");
+            Check(Find(line, shown, clean) == null, "read the uncovered word");
+            Check(Find(line with { Text = "Wait 3 seconds." }, clean, shown) == null, "number");
+            Check(Find(line with { Text = "Press [V]." }, clean, shown) == null, "control");
+            Check(Find(line with { Text = "Chapter V" }, clean, shown) == null, "roman numeral");
+
+            var lower = clean.ToArray();
+            Draw(lower, 197, 68, 120);
+            Draw(lower, 195, 66, ink);
+            Check(Find(line, clean, lower) != null, "lower marker with a shadow");
+            var far = clean.ToArray();
+            Draw(far, 230, 59, ink);
+            Check(Find(line, clean, far) == null, "distant indicator");
+            var cursor = clean.ToArray();
+            var letter = clean.ToArray();
+            for (int i = 0; i < 10; i++)
+            {
+                for (int x = 195; x <= 215; x++)
+                    Paint(cursor, x, 59 + i, ink);
+                Paint(letter, 195 + i, 59 + i, ink);
+                Paint(letter, 215 - i, 59 + i, ink);
+            }
+            Check(Find(line, clean, cursor) == null, "rectangular highlight");
+            Check(Find(line, clean, letter) == null, "ordinary V");
+            var correction = clean.ToArray();
+            Paint(correction, 188, 60, paper);
+            Paint(correction, 190, 60, ink);
+            Check(Find(line, clean, correction) == null, "changed last letter");
+            Paint(correction, 196, 67, paper);
+            Check(Find(line, clean, correction) == null, "changed punctuation");
+            var erased = new byte[clean.Length];
+            Array.Fill(erased, paper);
+            Check(Find(line, shown, erased) == null, "removed phrase");
+            Draw(erased, 195, 59, ink);
+            Check(Find(line, clean, erased) == null, "removed phrase under marker");
+
+            var animated = shown.ToArray();
+            Paint(animated, 295, 59, ink);
+            Check(!marker.OnlyChange(clean, animated, width, changes), "another change on same row");
+            Check(marker.StillVisible(shown, animated, width), "animation elsewhere");
+            if (!dark)
+            {
+                Paint(animated, 21, 60, 75);
+                Check(!marker.StillVisible(shown, animated, width) &&
+                    marker.StillVisible(shown, animated, width, light: true), "filtered animation behind letters");
+                Check(DialogueMarker.Find([line], clean, animated, width, height, changes, light: true) != null,
+                    "marker and dark animation in the same frame");
+                Paint(animated, 20, 60, paper);
+                Check(!marker.StillVisible(shown, animated, width, light: true), "changed light letter");
+            }
+            Check(marker.Restore([neighbor]).SequenceEqual([line, neighbor]), "missing OCR line");
+            var noise = line with { Text = "Wait for mel V", Bounds = new(20, 42, 195, 32) };
+            Check(marker.Restore([noise, neighbor]).SequenceEqual([line, neighbor]), "corrupt OCR tail");
+            Paint(animated, 184, 60, ink);
+            Check(!marker.StillVisible(shown, animated, width), "changed word while visible");
+            Check(Find(line, clean, animated) == null, "new phrase and marker");
+            Check(!marker.StillVisible(shown, clean, width), "marker gone");
+        }
+        Console.WriteLine("PASS: light and dark dialogue markers, adjacent edits and background animation");
+
+        static DialogueMarker? Find(OcrLine line, byte[] before, byte[] after) =>
+            DialogueMarker.Find([line], before, after, width, height, OcrBand.Changes(before, after, width, height));
+
+        static void Paint(byte[] pixels, int x, int y, byte color) =>
+            pixels.AsSpan(4 * (y * width + x), 3).Fill(color);
+
+        static void Draw(byte[] pixels, int left, int top, byte color)
+        {
+            for (int i = 0; i < 11; i++)
+                for (int x = left + i; x <= left + 20 - i; x++)
+                    Paint(pixels, x, top + i, color);
+        }
+
+        static void Check(bool success, string reason)
+        {
+            if (!success) throw new InvalidOperationException($"Dialogue marker: {reason}");
         }
     }
 }

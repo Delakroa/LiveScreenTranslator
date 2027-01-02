@@ -22,41 +22,41 @@ internal static class DialogueFallbackChecks
         var heading = Group(Row("Journal", 10));
         var other = Group(Row("Can you hear", 170), Row("the bells?", 200));
         TextBlockGroup[] groups = [heading, dialogue, other];
-        var cache = new Dictionary<string, string> { [other.Text] = "Слышишь звон?" };
+        var cache = new Dictionary<TranslationKey, string> { [other.DialogueKey] = "Слышишь звон?" };
         TextBlockGroup[] Current() => DialogueFallback.Expand(groups, cache);
         Check(Current().SequenceEqual(groups), "pending dialogue and short valid answer");
 
-        cache[dialogue.Text] = "Обыщем старую башню, пока до долины не дошли зимние бури.";
+        cache[dialogue.DialogueKey] = "Обыщем старую башню, пока до долины не дошли зимние бури.";
         Check(Current().SequenceEqual(groups), "complete answer");
 
-        cache[dialogue.Text] = "Давай искать.";
+        cache[dialogue.DialogueKey] = "Давай искать.";
         var split = Current();
         Check(split.Select(g => g.Text).SequenceEqual(new[] { heading.Text, first.Text, second.Text, other.Text }),
             "severe shortening of a long dialogue");
         Check(ReferenceEquals(split[1].Lines.Single(), first) && ReferenceEquals(split[2].Lines.Single(), second),
             "original geometry and backdrop references");
 
-        cache[dialogue.Text] = "";
-        cache[first.Text] = "Надо обыскать старую башню";
-        cache[second.Text] = "";
-        Check(Current().All(g => cache.ContainsKey(g.Text) || g == heading),
+        cache[dialogue.DialogueKey] = "";
+        cache[new(first.Text)] = "Надо обыскать старую башню";
+        cache[new(second.Text)] = "";
+        Check(Current().All(g => cache.ContainsKey(g.DialogueKey) || g == heading),
             "remember failed answer and avoid repeated line requests");
-        var parts = Current().Skip(1).Take(2).Select(g => cache[g.Text]).ToArray();
-        Check(parts[0] == cache[first.Text] && parts[1] == "", "preserve valid sibling and leave missing text visible");
+        var parts = Current().Skip(1).Take(2).Select(g => cache[g.DialogueKey]).ToArray();
+        Check(parts[0] == cache[new(first.Text)] && parts[1] == "", "preserve valid sibling and leave missing text visible");
 
         var replaced = Group(first, Row("before the next patrol arrives.", 100));
         Check(DialogueFallback.Expand([replaced], cache).Single() == replaced,
             "a stale answer cannot split the new dialogue");
-        cache[other.Text] = "Слышишь?";
+        cache[other.DialogueKey] = "Слышишь?";
         Check(Current().All(g => g.Lines.Length == 1), "fewer words than rows");
-        var accepted = DialogueFallback.Expand(groups, cache, new HashSet<string> { other.Text });
+        var accepted = DialogueFallback.Expand(groups, cache, new HashSet<TranslationKey> { other.DialogueKey });
         Check(accepted[^1] == other && !accepted[^1].IsFallback &&
             accepted[1].IsFallback && accepted[2].IsFallback && !accepted[0].IsFallback,
             "keep concise cloud reply whole and mark only children of local fallback");
 
         var coins = Group(Row("Find 3 gold coins", 240), Row("before the gate closes.", 270));
-        cache[coins.Text] = ReadingSession.CheckTranslation(coins.Text, "Найдите монеты до закрытия ворот.");
-        Check(cache[coins.Text] == "" && DialogueFallback.Expand([coins], cache).Length == 2,
+        cache[coins.DialogueKey] = ReadingSession.CheckTranslation(coins.Text, "Найдите монеты до закрытия ворот.");
+        Check(cache[coins.DialogueKey] == "" && DialogueFallback.Expand([coins], cache).Length == 2,
             "failed token check on a joined translation");
         Check(ReadingSession.CheckTranslation(coins.Lines[0].Text, "Найдите монеты") == "",
             "line answers still require token validation");
@@ -80,6 +80,36 @@ internal static class DialogueFallbackChecks
         Check(Next(partial, dialogue, waiting: false)[0] == "", "confirmed failure clears the preview");
         Check(Next(new(), dialogue)[0] == "", "no match after empty frame");
         Check(Next(preview, Group(Row(first.Text, 40), second))[0] == "", "different position");
+        var male = new SpeakerHint("REED", "m");
+        var female = new SpeakerHint("DALE", "f");
+        var spoken = new DialoguePreview();
+        spoken.Track(new(), Group(first) with { Hint = male }, [prefix], false);
+        Check(Next(spoken, typing with { Hint = male })[0] == prefix, "same speaker preview");
+        Check(Next(spoken, typing with { Hint = female })[0] == "" &&
+            Next(spoken, typing with { Hint = male with { Gender = null } })[0] == "",
+            "never preview another speaker or conflicting evidence");
+        var spokenGroup = dialogue with { Hint = male };
+        var answers = new Dictionary<TranslationKey, string> { [spokenGroup.DialogueKey] = "" };
+        var children = DialogueFallback.Expand([spokenGroup], answers);
+        Check(children.Length == 2 && children.All(c => c.Hint == male), "fallback keeps speaker");
+        Check(DialogueFallback.Expand([dialogue with { Hint = female }], answers).Length == 1,
+            "failed answer only applies to that speaker");
+        var labelled = DialogueGrouping.Group([Row("Mrs. Reed: We must search the old watchtower", 70),
+            second], recognizeSpeakers: true);
+        Check(labelled.Length == 1, "wrapped line after a speaker");
+        labelled[0] = labelled[0] with { Hint = new SpeakerContext(CharacterNames.Empty).Resolve(labelled)[0] };
+        var plan = TranslationPlan.Create(labelled[0], true);
+        Check(plan.Key == new TranslationKey(dialogue.Text, "MRS. REED", "f") &&
+            plan.Render(labelled[0], "Я нашла башню.") == "Mrs. Reed: Я нашла башню." &&
+            plan.Render(labelled[0], "") == "", "remove label for translation, restore once after success");
+        answers[plan.Key] = "";
+        var wrapped = DialogueFallback.Expand(labelled, answers);
+        Check(wrapped.Length == 2 && wrapped[0].Hint.Body == first.Text && wrapped[0].Hint.Label == "Mrs. Reed:" &&
+            wrapped[1].Hint.Label == null && wrapped[1].Hint.Gender == "f", "one label after fallback");
+        var mixed = DialogueSentences.Assemble([["I did it."], ["I did it."], ["I did it."]],
+            ["Я сделала это.", "Я сделал это.", "Я сделала это."], "m", ["m", "f", null]);
+        Check(mixed.SequenceEqual(["Я сделал это.", "Я сделала это.", "Я сделала это."]),
+            "speaker-specific agreement within one batch");
         Check(Next(preview, Group(first, Row("before 9 o'clock.", 100)))[0] == "", "new number");
         Check(Next(preview, Group(first, Row("before pressing [X].", 100)))[0] == "", "new button");
         string[] answer = ["Обыщем башню", "до зимних бурь."];

@@ -31,33 +31,34 @@ internal static class HybridChecks
                 !(consent with { Window = monitor }).Allows(monitor), "unapproved source");
             var gate = new object();
             long time = 0;
-            var results = Channel.CreateUnbounded<(string, string)>();
-            var route = new DialogueCloud(source, consent, gate, (text, answer) =>
-                results.Writer.TryWrite((text, answer)), () => time);
+            var results = Channel.CreateUnbounded<(TranslationKey, string)>();
+            var route = new DialogueCloud(source, consent, gate, (key, answer) =>
+                results.Writer.TryWrite((key, answer)), () => time);
             void Update(params TranslationPlan[] plans) { lock (gate) route.Update(plans); }
-            async Task Expect(string text, string answer)
+            async Task Expect(TranslationPlan plan, string answer)
             {
                 var value = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-                Check(value == (text, answer), "unexpected cloud result");
+                Check(value == (plan.Key, answer), "unexpected cloud result");
             }
 
             Update(first);
             Update(first);
-            await Expect(first.Original, "");
+            await Expect(first, "");
             Check(stub.Calls == 1 && route.Notice != null, "offline");
             Update(first, second);
-            Check(!route.Pending(second.ModelText), "retry during cooldown");
+            Check(!route.Pending(second.Key), "retry during cooldown");
             time = 16000;
             Update(first, second, third);
-            await Expect(third.Original, "Ты видел стражника?");
+            await Expect(third, "Ты видел стражника?");
             Check(stub.Calls == 2 && route.Notice == null, "recovery must skip old phrases");
             Update();
             stub.Failure = CloudFailure.Quota;
             Update(second);
-            await Expect(second.Original, "");
+            await Expect(second, "");
             time += 60000;
             Update(third);
-            Check(!route.Pending(third.ModelText) && stub.Calls == 3 && route.Notice != null, "quota");
+            Check(!route.Pending(third.Key) && stub.Calls == 3 && route.Notice != null, "quota");
+            await CheckSpeakersAsync(source);
             await CheckTimeoutsAsync(consent);
             await CheckRenameAsync(window, source, first);
             await CheckRecoveryAsync();
@@ -66,6 +67,109 @@ internal static class HybridChecks
             Console.WriteLine("OK consent, monitor isolation, dialogue selection, cooldown and quota");
         }
         finally { if (new WindowInteropHelper(window).Handle != 0) window.Close(); }
+    }
+
+    private static async Task CheckSpeakersAsync(Source source)
+    {
+        const string line = "I did it.";
+        static TranslationPlan Labeled(string speaker, string gender)
+        {
+            string original = $"{speaker}: {line}";
+            var group = new TextBlockGroup(original, [new OcrLine(original, new Int32Rect(20, 50, 180, 24))])
+            {
+                Hint = new SpeakerHint(speaker, gender, line, speaker + ":")
+            };
+            return TranslationPlan.Create(group, true);
+        }
+        var first = Labeled("Eli", "m");
+        var second = Labeled("Leo", "m");
+        var third = Labeled("Mira", "f");
+        var unknown = third with { Gender = "OtherPrivateData" };
+        var gate = new object();
+        var provider = new ContextStub();
+        var results = Channel.CreateUnbounded<(TranslationKey, string)>();
+        var monitor = source with { IsMonitor = true };
+        var blocked = new DialogueCloud(monitor, new CloudConsent(monitor, provider, "fake"), gate,
+            (key, answer) => results.Writer.TryWrite((key, answer)));
+        lock (gate) blocked.Update([first]);
+        await Expect(first, "");
+        Check(blocked.Disabled && !provider.Requests.Reader.TryPeek(out _), "speaker context enabled a monitor");
+
+        var route = new DialogueCloud(source, new CloudConsent(source, provider, "fake", 8000), gate,
+            (key, answer) => results.Writer.TryWrite((key, answer)));
+        void Update(params TranslationPlan[] plans) { lock (gate) route.Update(plans); }
+        async Task<ContextRequest> Request(string? gender)
+        {
+            var request = await provider.Requests.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Check(request.Model == "fake" && request.Text == line && request.Gender == gender,
+                "provider received an unexpected speaker label, history or gender");
+            return request;
+        }
+        async Task Expect(TranslationPlan plan, string answer)
+        {
+            var actual = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Check(actual == (plan.Key, answer), "answer crossed speaker contexts");
+        }
+
+        try
+        {
+            // Даже когда род и реплика совпали, смена персонажа отменяет старый запрос.
+            Update(first);
+            var stale = await Request("m");
+            Update(second);
+            Check(stale.Token.IsCancellationRequested, "speaker change did not cancel request");
+            stale.Answer.SetResult("Запоздалый ответ.");
+            var male = await Request("m");
+            Update(second, third, third);
+            var female = await Request("f");
+            lock (gate)
+                Check(!route.Pending(first.Key) && route.Pending(second.Key) && route.Pending(third.Key),
+                    "concurrent identical phrases");
+
+            // Ответы приходят в обратном порядке. Отказ для одного ключа не блокирует соседний.
+            female.Answer.SetResult("Я сделала это.");
+            await Expect(third, "Я сделала это.");
+            male.Answer.SetResult(line);
+            await Expect(second, "");
+            Update(second, first);
+            var newMale = await Request("m");
+            lock (gate)
+                Check(!route.Pending(second.Key) && route.Pending(first.Key), "fallback crossed speakers");
+            newMale.Answer.SetResult("Я сделал это.");
+            await Expect(first, "Я сделал это.");
+
+            Update(unknown);
+            var neutral = await Request(null);
+            Update(third);
+            Check(neutral.Token.IsCancellationRequested, "gender change did not cancel request");
+            neutral.Answer.SetResult("Старый вариант.");
+            var corrected = await Request("f");
+            corrected.Answer.SetResult("Я сделала это.");
+            await Expect(third, "Я сделала это.");
+            Check(!results.Reader.TryPeek(out _) && !provider.Requests.Reader.TryPeek(out _),
+                "duplicate speaker request or late response");
+            Console.WriteLine("OK concurrent speakers, gender changes, private context and late replies");
+        }
+        finally { lock (gate) route.CancelAll(); }
+    }
+
+    private sealed record ContextRequest(string Model, string Text, string? Gender, CancellationToken Token)
+    {
+        internal TaskCompletionSource<string> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ContextStub : ICloudTranslator
+    {
+        internal readonly Channel<ContextRequest> Requests = Channel.CreateUnbounded<ContextRequest>();
+
+        public Task<string> TranslateAsync(string model, string english, CancellationToken token,
+            string? narratorGender = null, Func<bool>? canSend = null)
+        {
+            var request = new ContextRequest(model, english, narratorGender, token);
+            Requests.Writer.TryWrite(request);
+            // Тестовый провайдер может вернуть ответ после отмены.
+            return request.Answer.Task;
+        }
     }
 
     private static async Task CheckRenameAsync(Window window, Source source, TranslationPlan plan)
@@ -81,7 +185,7 @@ internal static class HybridChecks
             route.Disabled && route.Notice != null, "title change during debounce");
         window.Title = source.Caption;
         lock (gate) route.Update([plan]);
-        Check(!route.Pending(plan.ModelText) && !consent.Allows(source) &&
+        Check(!route.Pending(plan.Key) && !consent.Allows(source) &&
             new CloudConsent(source, stub, "fake").Allows(source), "reapproval after title change");
     }
 
@@ -124,14 +228,14 @@ internal static class HybridChecks
         var stub = new SlowStub();
         var gate = new object();
         long time = 0;
-        var results = Channel.CreateUnbounded<(string, string)>();
+        var results = Channel.CreateUnbounded<(TranslationKey, string)>();
         var route = new DialogueCloud(consent.Window, consent with { Translator = stub, WaitMs = 100 },
-            gate, (text, answer) => results.Writer.TryWrite((text, answer)), () => time);
+            gate, (key, answer) => results.Writer.TryWrite((key, answer)), () => time);
         void Update(params TranslationPlan[] plans) { lock (gate) route.Update(plans); }
         async Task Expect(TranslationPlan plan, string answer)
         {
             var actual = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
-            Check(actual == (plan.ModelText, answer), "timeout routing");
+            Check(actual == (plan.Key, answer), "timeout routing");
             if (answer.Length == 0) await ExpectCancelled(plan);
         }
         async Task ExpectCancelled(TranslationPlan plan)
@@ -162,7 +266,7 @@ internal static class HybridChecks
             await Expect(slower, "");
             time = 14_999;
             Update(slow, slower, duringPause);
-            Check(!route.Pending(duringPause.ModelText), "timeout cooldown");
+            Check(!route.Pending(duringPause.Key), "timeout cooldown");
             time = 15_000;
             stub.Quick = true;
             Update(slow, slower, duringPause, recovered);

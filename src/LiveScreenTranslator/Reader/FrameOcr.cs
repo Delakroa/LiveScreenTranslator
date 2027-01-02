@@ -1,3 +1,5 @@
+using System.Windows;
+
 namespace LiveScreenTranslator.Reader;
 
 // Полоса во всю ширину кадра. Нижняя граница не входит в область.
@@ -54,6 +56,7 @@ internal sealed class FrameOcr(EnglishOcr ocr)
     internal IReadOnlyList<OcrLine> Lines { get; private set; } = [];
     internal int ScannedRows { get; private set; }
     private bool _light;
+    private DialogueMarker? _marker;
 
     // previous соответствует Lines. После паузы, смены размера или режима ввода передаём null.
     internal async Task<bool> UpdateAsync(byte[]? previous, byte[] pixels, int width, int height,
@@ -66,6 +69,14 @@ internal sealed class FrameOcr(EnglishOcr ocr)
         if (changes.Height == 0) return false;
 
         bool light = EnglishOcr.HasLightParagraph(pixels, width, height);
+        // На фоне может идти анимация даже во время неподвижной фазы мигания.
+        if (previous == null || light != _light) _marker = null;
+        else if (_marker == null || !_marker.StillVisible(previous, pixels, width, light))
+        {
+            _marker = DialogueMarker.Find(Lines, previous, pixels, width, height, changes, light);
+            if (_marker != null && _marker.OnlyChange(previous, pixels, width, changes)) return false;
+        }
+
         var band = changes.Height < height / 2 && light == _light && EnglishOcr.Scale(width, height) == 1
             ? changes.Expand(height, Lines) : full;
         var rows = await ReadAsync(band);
@@ -77,13 +88,14 @@ internal sealed class FrameOcr(EnglishOcr ocr)
                 Lines.Any(old => band.Overlaps(old) &&
                     !rows.Any(r => r.Text == old.Text && Math.Abs(r.Bounds.Y - old.Bounds.Y) <= 3 &&
                                    Math.Abs(r.Bounds.X - old.Bounds.X) <= 3) &&
-                    (!changes.Overlaps(old) || SamePixels(old, previous!, pixels, width))))
+                    (!changes.Overlaps(old) || SamePixels(old.Bounds, previous!, pixels, width))))
                 rows = await ReadAsync(full);
             else
                 rows = Lines.Where(line => !band.Overlaps(line)).Concat(rows)
                     .OrderBy(line => line.Bounds.Y).ThenBy(line => line.Bounds.X).ToArray();
         }
-        Lines = rows;
+        Lines = _marker?.Restore(rows) ?? rows;
+        if (_marker != null && !Lines.Contains(_marker.Line)) _marker = null;
         _light = light;
         return true;
 
@@ -95,9 +107,8 @@ internal sealed class FrameOcr(EnglishOcr ocr)
     }
 
     // У соседних колонок одна высота. Мигающий значок справа не меняет текст слева.
-    internal static bool SamePixels(OcrLine line, byte[] previous, byte[] pixels, int width)
+    internal static bool SamePixels(Int32Rect box, byte[] previous, byte[] pixels, int width)
     {
-        var box = line.Bounds;
         int bytes = box.Width * 4;
         for (int y = box.Y; y < box.Y + box.Height; y++)
         {
