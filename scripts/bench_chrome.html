@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>LiveScreenTranslator · Перевод Chrome</title>
+<style>
+body{max-width:680px;margin:9vh auto;padding:1.5rem;font:17px/1.55 system-ui;color:#172734}
+h1{font-size:28px}small{color:#387468}button{padding:.75rem 1.2rem;background:#126659;
+font:inherit;color:white;border:0;border-radius:8px}button:disabled{opacity:.55}
+progress{width:100%;accent-color:#126659}output{display:block;margin:1.25rem 0 .25rem}
+</style>
+<small>LiveScreenTranslator &nbsp; / &nbsp; EN → RU</small>
+<h1>Локальный перевод в Chrome</h1>
+<p>24 вымышленные сцены. При первом запуске Chrome может скачать языковой пакет.
+Оставьте вкладку открытой. Результаты сохранятся на этом ПК.</p>
+<button id="start" disabled>Скачать при необходимости и проверить</button>
+<output id="state">Проверяем доступность…</output>
+<progress id="bar" max="1" value="0"></progress>
+<p id="example"></p>
+<script type="module">
+const scenes = /*SCENES*/[];
+const options = {sourceLanguage: 'en', targetLanguage: 'ru'};
+const button = document.querySelector('#start');
+const state = document.querySelector('#state');
+const bar = document.querySelector('#bar');
+const example = document.querySelector('#example');
+const names = {1:'Leon', 2:'Mira', 11:'Mira', 12:'Leon', 21:'Mira'};
+const formats = {
+  plain: s => s.source,
+  lines: s => s.before + '\n' + s.source,
+  joined: s => s.before + ' ' + s.source,
+  speaker: s => names[s.id] && names[s.id] + ': ' + s.source,
+};
+
+async function record(step, data = {}) {
+  const response = await fetch('./' + step, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  });
+  if (!response.ok) throw new Error('Не удалось записать результаты');
+}
+
+let available;
+try {
+  if (!('Translator' in self)) throw new Error('В этом браузере нет Translator API');
+  available = await Translator.availability(options);
+  state.textContent = 'Готовность · ' + available;
+  button.disabled = available === 'unavailable';
+} catch (error) {
+  state.textContent = error.message;
+}
+
+button.onclick = async () => {
+  button.disabled = true;
+  let engine;
+  const start = performance.now();
+  const result = {available, modes:{}};
+  const signal = AbortSignal.timeout(420000);
+  try {
+    state.textContent = 'Подготовка переводчика…';
+    engine = await Translator.create({
+      ...options, signal,
+      monitor(m) {
+        m.addEventListener('downloadprogress', e => {
+          bar.value = e.loaded;
+          state.textContent = 'Подготовка пакета · ' + Math.round(100 * e.loaded) + '%';
+        });
+      }
+    });
+    result.createMs = performance.now() - start;
+    const warm = performance.now();
+    example.textContent = await engine.translate('Welcome to the village.', {signal});
+    result.firstMs = performance.now() - warm;
+    await record('ready');
+    for (const [mode, format] of Object.entries(formats)) {
+      const set = scenes.filter(format);
+      const rows = result.modes[mode] = [];
+      await record('start', {mode});
+      for (let pass = 0; pass < 2; ++pass) {
+        for (let i = 0; i < set.length; ++i) {
+          const s = set[(i * 7 + pass * 13) % set.length];
+          const input = format(s);
+          state.textContent = mode + ' · ' + (rows.length + 1) + ' из ' + (2 * set.length);
+          bar.value = rows.length / (2 * set.length);
+          const t = performance.now();
+          const text = await engine.translate(input, {signal});
+          const ms = performance.now() - t;
+          rows.push({id:s.id, pass, text, ms, hidden:document.hidden});
+          example.textContent = text;
+          await new Promise(resolve => setTimeout(resolve, Math.max(0, 250 - ms)));
+        }
+      }
+      await record('stop', {mode});
+    }
+    state.textContent = 'Сверяем перевод целых списков…';
+    result.batches = {};
+    for (const mode of ['plain', 'joined']) {
+      const inputs = [...new Set(scenes.map(formats[mode]))];
+      try {
+        result.batches[mode] = {text:await engine.translate(inputs.join('\n\n'), {signal})};
+      } catch (error) {
+        result.batches[mode] = {error:error.name};
+      }
+    }
+    await record('result', result);
+    bar.value = 1;
+    state.textContent = 'Проверка завершена';
+    example.textContent = 'Результаты сохранены в artifacts/chrome-31/raw.json';
+  } catch (error) {
+    state.textContent = error.name + ' · ' + error.message;
+    button.disabled = false;
+  } finally {
+    engine?.destroy();
+  }
+};
+</script>
+</html>
