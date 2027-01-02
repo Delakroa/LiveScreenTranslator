@@ -22,7 +22,17 @@ internal static class Program
         {
             try
             {
-                if (args.Contains("--type"))
+                if (args.Contains("--pad-check"))
+                    await ReaderTests.PadChecks.RunAsync(engine);
+                else if (args.Contains("--cloud-scene"))
+                    await ReaderTests.CloudSceneChecks.RunAsync(engine);
+                else if (args.Contains("--cloud"))
+                {
+                    await ReaderTests.ChatGptClientChecks.RunAsync();
+                    await ReaderTests.ChatGptAuthChecks.RunAsync();
+                    await ReaderTests.HybridChecks.RunAsync();
+                }
+                else if (args.Contains("--type"))
                     await TypeTests.VerifyAsync();
                 else if (args.Contains("--benchmark"))
                     await OcrBenchmark.RunAsync();

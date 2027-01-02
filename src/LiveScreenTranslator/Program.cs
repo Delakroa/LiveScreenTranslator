@@ -16,7 +16,12 @@ internal static class Program
         if (args is ["--pad"])
             return app.Run(new Reader.WritingPad());
         if (args is not (["--door"] or ["--self-test"] or ["--self-test-monitor"]))
-            return app.Run(new Reader.ReaderWindow());
+        {
+            var reader = new Reader.ReaderWindow();
+            if (args is ["--chatgpt"])
+                reader.Loaded += (_, _) => reader.Dispatcher.BeginInvoke(reader.OpenCloud);
+            return app.Run(reader);
+        }
         var window = new MainWindow();
         app.MainWindow = window;
         if (args is ["--self-test"] or ["--self-test-monitor"])

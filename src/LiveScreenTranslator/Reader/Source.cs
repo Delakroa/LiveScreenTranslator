@@ -27,6 +27,12 @@ internal sealed record Source(nint Handle, bool IsMonitor, string Caption, uint 
     internal bool CanDisplay => IsMonitor ||
         (IsWindowVisible(Handle) && !IsIconic(Handle) && GetForegroundWindow() == Handle);
 
+    internal bool HasSameCaption()
+    {
+        var title = new StringBuilder(512);
+        return !IsMonitor && IsAlive && GetWindowText(Handle, title, title.Capacity) > 0 && title.ToString() == Caption;
+    }
+
     internal Int32Rect Area()
     {
         var box = IsMonitor ? Desktop.MonitorBounds(Handle) : Desktop.WindowBounds(Handle);
