@@ -2,7 +2,9 @@
 
 Бесплатный переводчик экрана для Windows с открытым исходным кодом. Цель первой версии — заменить английский текст русским прямо в игре, без паузы и ручного выделения области.
 
-**Прототип 0.3.2 для Windows x64** распознаёт английские надписи и по умолчанию переводит их на ПК. Для одного окна можно подключить [перевод диалогов через личный тариф ChatGPT](docs/LST-23_CHATGPT_TRANSLATION.md), [задать род рассказчика и время ожидания ответа](docs/LST-24_DIALOGUE_DELAY.md). В [версии 0.3.2](docs/LST-25_HYBRID_STABILITY.md) при обнаружении смены заголовка приложение отключает облако. Если локальный движок перестал отвечать, программа один раз перезапускает его и сохраняет распознавание.
+**Прототип 0.3.3 для Windows x64** распознаёт английские надписи и по умолчанию переводит их на ПК. Для одного окна можно подключить [перевод диалогов через личный тариф ChatGPT](docs/LST-23_CHATGPT_TRANSLATION.md), [задать род рассказчика и время ожидания ответа](docs/LST-24_DIALOGUE_DELAY.md). При обнаружении смены заголовка приложение [отключает отправку в облако](docs/LST-25_HYBRID_STABILITY.md).
+
+В [версии 0.3.3](docs/LST-26_CAPTURE_OCR.md) при небольших изменениях на неподвижном фоне программа может заново распознать только полосу с изменившимся текстом. Если свернуть выбранное окно, захват приостанавливается, а перевод исчезает. После разворачивания программа ждёт свежий кадр и возобновляет перевод.
 
 ## Как попробовать
 
@@ -32,7 +34,7 @@ dotnet run --project tests/CaptionTests -c Release
 ./scripts/Publish-Windows.ps1 -WithEngine
 ```
 
-Первая полная сборка загружает модель OPUS-MT, встроенную среду Python и библиотеки с проверкой SHA-256. Распакуйте `artifacts/LiveScreenTranslator-0.3.2-win-x64.zip` в новую папку. Локальный перевод работает без сети и SDK. Без флага `-WithEngine` создаётся архив `-ocr-only.zip` для проверки распознавания без перевода.
+Первая полная сборка загружает модель OPUS-MT, встроенную среду Python и библиотеки с проверкой SHA-256. Распакуйте `artifacts/LiveScreenTranslator-0.3.3-win-x64.zip` в новую папку. Локальный перевод работает без сети и SDK. Без флага `-WithEngine` создаётся архив `-ocr-only.zip` для проверки распознавания без перевода.
 
 Для проверки без появления окон используйте следующие команды. Режимы `--prompts`, `--type` и `--benchmark` обрабатывают синтетические данные в памяти.
 
@@ -43,6 +45,7 @@ dotnet run --project tests/ReaderTests -c Release -- ./artifacts/engine --narrat
 dotnet run --project tests/ReaderTests -c Release -- ./artifacts/engine --prompts
 dotnet run --project tests/ReaderTests -c Release -- --type
 dotnet run --project tests/ReaderTests -c Release -- --benchmark
+dotnet run --project tests/ReaderTests -c Release -- --capture-checks
 dotnet run --project tests/ReaderTests -c Release -- --cloud
 ```
 

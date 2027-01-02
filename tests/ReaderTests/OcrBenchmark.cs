@@ -26,13 +26,13 @@ internal static class OcrBenchmark
 
     internal static async Task RunAsync()
     {
-        // Рисуем оба кадра на исходном STA-потоке до первого await. Захват экрана не запускается.
-        var frames = new[] { (Width: 2560, Height: 1440), (Width: 1920, Height: 1080) }
-            .Select(s => (s.Width, s.Height, Pixels: Render(s.Width, s.Height))).ToArray();
+        // Рисуем кадры на исходном STA-потоке до первого await. Захват экрана не запускается.
+        var frames = new (int Width, int Height)[] { (2560, 1440), (1920, 1080), (3840, 2160) }
+            .Select(s => (s.Width, s.Height, Render(s.Width, s.Height), Render(s.Width, s.Height, true))).ToArray();
         using var process = Process.GetCurrentProcess();
         var ocr = new EnglishOcr();
         Console.WriteLine($"OCR only, 1 warm-up + {Iterations} samples per mode. CPU time is for this process.");
-        foreach (var (width, height, pixels) in frames)
+        foreach (var (width, height, pixels, changed) in frames)
         {
             var results = new[] { new Measurements(), new Measurements() };
             for (int pass = 0; pass <= Iterations; pass++)
@@ -67,7 +67,51 @@ internal static class OcrBenchmark
                     $"median {result.ElapsedMs[Iterations / 2]:F1} ms, mean CPU {result.CpuMs / Iterations:F1} ms/frame, " +
                     $"matched in all runs: 22-38 px {large}/6, 14-17 px {small}/6");
             }
+            await CompareEditsAsync(ocr, process, width, height, pixels, changed);
         }
+    }
+
+    private static async Task CompareEditsAsync(EnglishOcr ocr, Process process, int width, int height,
+        byte[] before, byte[] after)
+    {
+        var incremental = new FrameOcr(ocr);
+        var results = new[] { new Measurements(), new Measurements() };
+        await incremental.UpdateAsync(null, before, width, height, CancellationToken.None, true);
+        for (int pass = 0; pass <= Iterations; pass++)
+        {
+            IReadOnlyList<OcrLine> full = [];
+            for (int step = 0; step < 2; step++)
+            {
+                int mode = (pass + step) % 2;
+                var cpu = process.TotalProcessorTime;
+                long start = Stopwatch.GetTimestamp();
+                if (mode == 0)
+                    full = await ocr.ReadAsync(after, width, height, CancellationToken.None, true);
+                else
+                    await incremental.UpdateAsync(before, after, width, height, CancellationToken.None, true);
+                double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var used = process.TotalProcessorTime - cpu;
+                if (pass == 0) continue;
+                results[mode].ElapsedMs[pass - 1] = elapsed;
+                results[mode].CpuMs += used.TotalMilliseconds;
+            }
+            if (!full.Any(l => l.Text.Contains(pass % 2 == 0 ? "57" : "32")) ||
+                !Words(full).SequenceEqual(Words(incremental.Lines)) ||
+                incremental.ScannedRows <= 0 || incremental.ScannedRows >= height)
+                throw new InvalidOperationException($"Incremental OCR mismatch at {width}x{height}");
+            (before, after) = (after, before);
+        }
+
+        foreach (var result in results)
+        {
+            Array.Sort(result.ElapsedMs);
+            int rows = result == results[0] ? height : incremental.ScannedRows;
+            Console.WriteLine($"{width}x{height} Gray8 edit, {rows} rows, " +
+                $"median {result.ElapsedMs[Iterations / 2]:F1} ms, mean CPU {result.CpuMs / Iterations:F1} ms/frame");
+        }
+
+        static IEnumerable<string> Words(IReadOnlyList<OcrLine> lines) =>
+            lines.Select(line => Normalize(line.Text)).Order(StringComparer.Ordinal);
     }
 
     private sealed class Measurements
@@ -79,7 +123,7 @@ internal static class OcrBenchmark
 
     private static string Normalize(string text) => string.Concat(text.Where(char.IsAsciiLetterOrDigit)).ToLowerInvariant();
 
-    private static byte[] Render(int width, int height)
+    private static byte[] Render(int width, int height, bool changed = false)
     {
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         var visual = new DrawingVisual();
@@ -90,6 +134,7 @@ internal static class OcrBenchmark
             for (int i = 0; i < Samples.Length; i++)
             {
                 var (text, size) = Samples[i];
+                if (changed && i == 3) text = text.Replace("32", "57");
                 bool light = i % 3 == 0;
                 var label = new FormattedText(text, CultureInfo.GetCultureInfo("en-US"),
                     FlowDirection.LeftToRight, new Typeface(i % 2 == 0 ? "Segoe UI" : "Segoe UI Semibold"),

@@ -6,6 +6,7 @@ internal sealed record TranslationPlan(string Original, string? Term, ControlPro
 {
     internal static TranslationPlan Create(string original, bool glossary)
     {
+        if (ControlPrompt.IsBinding(original)) return new(original, "", null);
         if (!glossary) return new(original, null, null);
         var prompt = ControlPrompt.Parse(original);
         string? term = prompt != null ? prompt.Lookup() : GameGlossary.Lookup(original);

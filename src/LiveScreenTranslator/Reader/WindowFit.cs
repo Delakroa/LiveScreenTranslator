@@ -30,7 +30,7 @@ internal sealed class WindowFit : IDisposable
         if (source.IsMonitor || !source.IsAlive) return 0;
         var area = source.Area();
         var origin = new PointXY();
-        if (area.Width != width || area.Height != height || !ClientToScreen(source.Handle, ref origin))
+        if (!ReaderOverlay.FitsFrame(area, width, height) || !ClientToScreen(source.Handle, ref origin))
             return 0;
         int top = origin.Y - area.Y;
         return top > 0 && top < height / 3 ? top : 0;

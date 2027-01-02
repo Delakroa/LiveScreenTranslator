@@ -7,7 +7,8 @@ namespace LiveScreenTranslator.Reader;
 internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt,
     bool FromCloud = false);
 internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs,
-    string? CloudNotice = null, long PadStamp = 0, bool CloudDisabled = false, string? LocalNotice = null)
+    string? CloudNotice = null, long PadStamp = 0, bool CloudDisabled = false, string? LocalNotice = null,
+    bool CapturePaused = false)
 {
     internal WritingState PadState => WritingPad.StateOf(PadStamp);
 }
@@ -21,8 +22,11 @@ internal sealed class ReadingSession : IDisposable
     internal string? NarratorGender => _names.NarratorGender;
     private readonly Action<Reading> _onResult;
     private readonly Action<string> _onError;
-    private readonly Channel<CapturedFrame> _frames = Channel.CreateBounded<CapturedFrame>(
-        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest }, old => old.Dispose());
+    private readonly record struct FrameInput(CapturedFrame? Frame, int Epoch, long PadStamp);
+    private readonly Channel<FrameInput> _frames = Channel.CreateBounded<FrameInput>(
+        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest }, old => old.Frame?.Dispose());
+    private int _captureEpoch;
+    private bool _capturePaused;
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
@@ -59,7 +63,8 @@ internal sealed class ReadingSession : IDisposable
         _onError = onError;
         if (enginePath != null && cloud?.Allows(target) == true)
             _cloud = new DialogueCloud(target, cloud, _gate, CompleteCloud);
-        _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail, intervalMs: quiet ? 500 : 200);
+        _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail,
+            intervalMs: quiet ? 500 : 200, onPaused: OnPaused);
         _ = Task.Run(RunAsync);
     }
 
@@ -67,8 +72,30 @@ internal sealed class ReadingSession : IDisposable
     {
         // Если окно переименовали во время захвата, возврат заголовка к концу OCR не разрешает отправку.
         _cloud?.CheckWindow();
-        if (!_frames.Writer.TryWrite(frame))
+        if (!_frames.Writer.TryWrite(new(frame, Volatile.Read(ref _captureEpoch), WritingPad.Stamp(_source))))
             frame.Dispose();
+    }
+
+    private void OnPaused()
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            // Сбросим и кадр в очереди, и результат OCR, который ещё может прийти.
+            _frames.Writer.TryWrite(new(null, Interlocked.Increment(ref _captureEpoch), 0));
+            _cloud?.CancelAll();
+            _sourceGroups = _groups = [];
+            _plans = [];
+            _lines = [];
+            _backgrounds = [];
+            _preview = new();
+            _tail = null;
+            _width = _height = 0;
+            _padStamp = 0;
+            _capturePaused = true;
+            _timestamp = Stopwatch.GetTimestamp();
+            Publish();
+        }
     }
 
     private async Task RunAsync()
@@ -82,7 +109,7 @@ internal sealed class ReadingSession : IDisposable
         finally
         {
             while (_frames.Reader.TryRead(out var frame))
-                frame.Dispose();
+                frame.Frame?.Dispose();
             _stop.Dispose();
         }
     }
@@ -101,10 +128,15 @@ internal sealed class ReadingSession : IDisposable
         }
     }
 
-    internal static bool IsSameFrame(byte[] last, byte[] next, int width, int height)
+    // Если Windows перестала выдавать кадры после мелкой правки, один раз подтверждаем
+    // последний результат. Пустая очередь в остальное время не требует таймера.
+    private async ValueTask<FrameInput?> NextAsync(bool confirm, CancellationToken token)
     {
-        int size = checked(width * height * 4);
-        return last.AsSpan(0, size).SequenceEqual(next.AsSpan(0, size));
+        if (!confirm) return await _frames.Reader.ReadAsync(token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(_quiet ? 550 : 250);
+        try { return await _frames.Reader.ReadAsync(timeout.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
     }
 
     private async Task ObserveAsync(CancellationToken token)
@@ -112,61 +144,86 @@ internal sealed class ReadingSession : IDisposable
         CapturedFrame? previous = null;
         try
         {
-            var ocr = new EnglishOcr();
+            var ocr = new FrameOcr(new EnglishOcr());
             var heights = new TextHeightTracker();
-            await foreach (var frame in _frames.Reader.ReadAllAsync(token))
+            int epoch = 0;
+            long previousStamp = 0;
+            bool confirm = false;
+            while (!token.IsCancellationRequested)
             {
-                // Один кадр остаётся в памяти до следующего сравнения, включая паузы на статичном экране.
-                var last = previous;
-                previous = frame;
+                var input = await NextAsync(confirm, token);
                 long stamp = WritingPad.Stamp(_source);
-                bool padChanged = stamp != _padStamp;
-                using (last)
+                // Пока кадр ждал в очереди, редактор мог начать ввод уже другой фразы.
+                if (input is { Frame: { } queued } && input.Value.PadStamp != stamp)
                 {
-                    if (!padChanged && !heights.NeedsConfirmation && last != null && last.Width == frame.Width && last.Height == frame.Height &&
-                        IsSameFrame(last.Bytes, frame.Bytes, frame.Width, frame.Height))
-                        continue;
+                    queued.Dispose();
+                    continue;
                 }
-                var state = WritingPad.StateOf(stamp);
-                IReadOnlyList<OcrLine> raw = state is WritingState.None or WritingState.Ready
-                    ? await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token, _quiet) : [];
-                if (stamp != 0 && WritingPad.Stamp(_source) != stamp) continue;
+                bool pending = confirm;
+                confirm = false;
+                bool readable = WritingPad.StateOf(stamp) is WritingState.None or WritingState.Ready;
+                if (input is { } next)
+                {
+                    using var last = previous;
+                    previous = next.Frame;
+                    bool reusable = epoch == next.Epoch && stamp == previousStamp;
+                    epoch = next.Epoch;
+                    previousStamp = stamp;
+                    if (previous == null || epoch != Volatile.Read(ref _captureEpoch)) continue;
+
+                    if (readable)
+                    {
+                        byte[]? prior = reusable && last != null && previous.Width == last.Width &&
+                            previous.Height == last.Height ? last.Bytes : null;
+                        if (!await ocr.UpdateAsync(prior, previous.Bytes, previous.Width, previous.Height, token, _quiet)
+                            && !pending) continue;
+                    }
+                }
+                else if (stamp != previousStamp || previous == null) continue;
+
+                var frame = previous;
+                if (WritingPad.Stamp(_source) != stamp) continue;
+                IReadOnlyList<OcrLine> raw = readable ? ocr.Lines : [];
                 int top = stamp == 0 ? WindowFit.ClientTop(_source, frame.Width, frame.Height) : WritingPad.HeaderPixels(_source);
-                if (top > 0)
-                    raw = raw.Where(l => l.Bounds.Y + l.Bounds.Height > top).ToArray();
-                bool sameSize = _width == frame.Width && _height == frame.Height;
-                var lines = heights.Track(sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw, !sameSize);
-                var backgrounds = lines.Select(line =>
-                    CaptionBackdrop.Sample(frame.Bytes, frame.Width, frame.Height, line.Bounds)).ToArray();
-                bool unchanged = !padChanged && sameSize && _lines.SequenceEqual(lines);
-                if (unchanged)
-                {
-                    for (int i = 0; i < backgrounds.Length; ++i)
-                        if (_backgrounds[i].SimilarTo(backgrounds[i]))
-                            backgrounds[i] = _backgrounds[i];
-                    if (_backgrounds.SequenceEqual(backgrounds))
-                        continue;
-                }
+                if (top > 0) raw = raw.Where(l => l.Bounds.Y + l.Bounds.Height > top).ToArray();
                 lock (_gate)
                 {
+                    if (epoch != _captureEpoch || Volatile.Read(ref _disposed) != 0) continue;
+                    bool padChanged = stamp != _padStamp;
+                    bool sameSize = _width == frame.Width && _height == frame.Height;
+                    bool reset = !sameSize || padChanged;
+                    var lines = heights.Track(reset ? raw : LineStabilizer.Stabilize(_lines, raw), reset);
+                    confirm = input != null && heights.NeedsConfirmation;
+                    var backgrounds = lines.Select(line =>
+                        CaptionBackdrop.Sample(frame.Bytes, frame.Width, frame.Height, line.Bounds)).ToArray();
+                    bool unchanged = !reset && _lines.SequenceEqual(lines);
+                    if (unchanged)
+                    {
+                        for (int i = 0; i < backgrounds.Length; ++i)
+                            if (_backgrounds[i].SimilarTo(backgrounds[i]))
+                                backgrounds[i] = _backgrounds[i];
+                        if (_backgrounds.SequenceEqual(backgrounds)) continue;
+                    }
                     if (padChanged) _cloud?.CancelAll();
-                    if (!sameSize || padChanged)
+                    if (reset)
                     {
                         _preview = new();
                         _tail = null;
                     }
                     if (!unchanged) _lines = lines;
+                    _capturePaused = false;
                     _padStamp = stamp;
                     _backgrounds = backgrounds;
                     _width = frame.Width;
                     _height = frame.Height;
                     _timestamp = frame.Timestamp;
-                    if (!unchanged)
-                        GroupLines();
+                    if (!unchanged) GroupLines();
                     Publish();
                 }
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (ChannelClosedException) when (token.IsCancellationRequested) { }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("Установите компонент"))
         {
             Fail(ex.Message);
@@ -377,7 +434,7 @@ internal sealed class ReadingSession : IDisposable
             var group = _groups[j];
             var plan = _plans[j];
             string translation = plan.Term ?? plan.Resolve(_cache.GetValueOrDefault(plan.ModelText, ""));
-            rows.Add(new Readout(group.Text, translation, plan.Term != null, group.Lines.Length, plan.Prompt != null,
+            rows.Add(new Readout(group.Text, translation, plan.Term is { Length: > 0 }, group.Lines.Length, plan.Prompt != null,
                 plan.Term == null && _fromCloud.Contains(plan.ModelText)));
             var parts = DialogueLayout.Split(translation, group.Lines);
             if (_joinDialogues && _enginePath != null)
@@ -393,7 +450,7 @@ internal sealed class ReadingSession : IDisposable
         _preview = nextPreview;
         _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
             (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds, _cloud?.Notice, _padStamp,
-            _cloud?.Disabled == true, _localNotice));
+            _cloud?.Disabled == true, _localNotice, _capturePaused));
     }
 
     private void Fail(string message) => Stop(message);

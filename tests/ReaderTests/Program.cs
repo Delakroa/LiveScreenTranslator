@@ -26,6 +26,8 @@ internal static class Program
                     await ReaderTests.PadChecks.RunAsync(engine);
                 else if (args.Contains("--cloud-scene"))
                     await ReaderTests.CloudSceneChecks.RunAsync(engine);
+                else if (args.Contains("--capture-checks"))
+                    await ReaderTests.CaptureChecks.RunAsync();
                 else if (args.Contains("--cloud"))
                 {
                     await ReaderTests.ChatGptClientChecks.RunAsync();
@@ -183,6 +185,20 @@ internal static class Program
         Check(changed.Lines.Single().Translation ==
             held.Lines[0].Translation.Replace("Удерживайте [X]", "Нажмите [Y]"), "changed binding");
         Console.WriteLine("OK protected controls, model translation and key change");
+
+        window.WindowState = WindowState.Minimized;
+        var paused = await NextFinal();
+        Check(paused.CapturePaused && paused.Lines.Length == 0 && paused.Rows.Length == 0, "stale text on pause");
+        Present(paused.Lines);
+        Check(!layer.IsVisible, "overlay visible while minimized");
+        text.Text = "Choose Character";
+        window.WindowState = WindowState.Normal;
+        var restored = await NextFinal();
+        Check(!restored.CapturePaused && restored.Rows.Single().Original == text.Text &&
+            restored.Lines.Single().Translation == "Выбрать персонажа", "fresh frame after restore");
+        Present(restored.Lines);
+        Check(layer.IsVisible, "overlay missing after restore");
+        Console.WriteLine("OK minimize, clear, resume on fresh frame");
 
         async Task<Reading> NextFinal()
         {

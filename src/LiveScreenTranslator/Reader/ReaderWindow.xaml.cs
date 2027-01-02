@@ -23,7 +23,7 @@ internal partial class ReaderWindow : Window
     private Reading? _result;
     private WindowFit? _fit;
     private long _nextAdviceCheck;
-    private bool _exclusive;
+    private bool _exclusive, _frameMismatch;
     private bool _hotkey, _opening, _closed;
     private int _generation;
     private int _textSize = Math.Clamp((int)Math.Round(SystemParameters.PrimaryScreenHeight / 100) * 2, 16, 36);
@@ -224,7 +224,12 @@ internal partial class ReaderWindow : Window
         Blank.Visibility = reading.Lines.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Hint.Text = "Пока нет английских строк";
         Detail.Text = "Попробуйте набрать фразу или увеличить размер текста в окне.";
-        if (reading.PadState is WritingState.Cyrillic or WritingState.Typing or WritingState.Empty)
+        if (reading.CapturePaused)
+        {
+            Hint.Text = "Жду восстановления изображения";
+            Detail.Text = "Разверните окно или дождитесь первого кадра.";
+        }
+        else if (reading.PadState is WritingState.Cyrillic or WritingState.Typing or WritingState.Empty)
         {
             Hint.Text = reading.PadState switch
             {
@@ -238,11 +243,13 @@ internal partial class ReaderWindow : Window
         int remote = reading.Rows.Count(l => l.FromCloud);
         bool hybrid = _hybrid && !reading.CloudDisabled;
         string sources = hybrid ? $"   ·   ChatGPT {remote}" : "";
-        Status.Text = reading.Pending ? (hybrid ? "Перевожу…" : "Перевожу на ПК…") :
+        Status.Text = reading.CapturePaused ? "Захват приостановлен" :
+            reading.Pending ? (hybrid ? "Перевожу…" : "Перевожу на ПК…") :
             !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
             reading.Lines.Length == 0 ? "Захват включён" :
             $"Переведено {count} из {reading.Rows.Length}{sources}   ·   {reading.ElapsedMs} мс";
-        Status.ToolTip = "Время обработки последнего изменившегося кадра без ожидания захвата и вывода.";
+        Status.ToolTip = reading.CapturePaused ? null :
+            "Время обработки последнего изменившегося кадра без ожидания захвата и вывода.";
         Paint();
     }
 
@@ -279,33 +286,33 @@ internal partial class ReaderWindow : Window
             Paint();
     }
 
-    private void AdviceForWindow(Source target)
+    private void AdviceForWindow(Source target, Int32Rect area, bool canDisplay, bool mismatch)
     {
         long now = Environment.TickCount64;
-        if (now < _nextAdviceCheck)
+        bool changed = mismatch != _frameMismatch;
+        if (now < _nextAdviceCheck && !changed)
             return;
+        _frameMismatch = mismatch;
         _nextAdviceCheck = now + 450;
         if (_fit is { StillApplied: false })
             _fit = null;
-        if (target.CanDisplay)
+        if (canDisplay)
             _exclusive = Desktop.ExclusiveFullscreen();
         bool offerFit = _fit != null || WindowFit.CanFit(target);
-        bool full = false, mismatch = false;
-        if (target.CanDisplay)
+        bool full = false;
+        if (canDisplay)
         {
-            var area = target.Area();
             var screen = Desktop.MonitorBounds(Desktop.Monitor(target.Handle));
             full = area.X == screen.Left && area.Y == screen.Top &&
                 area.Width == screen.Width && area.Height == screen.Height;
-            mismatch = _result != null && (area.Width != _result.Width || area.Height != _result.Height);
         }
-        string? note = _fit != null ? "Картинка занимает весь экран. При остановке окно вернётся на место." :
+        string? note = mismatch ? "Размер кадра отличается от размера окна. Ожидаю подходящий кадр." :
+            _fit != null ? "Картинка занимает весь экран. При остановке окно вернётся на место." :
             _exclusive ? "Windows сообщает об эксклюзивном режиме. Выберите оконный режим или режим без рамок в игре." :
             offerFit ? "Игра в окне. Можно сдвинуть рамку за края монитора без смены разрешения." :
-            mismatch ? "Размер кадра отличается от размера окна. Ожидаю подходящий кадр." :
             full ? "Если перевода не видно, переключите игру в оконный режим или режим без рамок. В некоторых играх работает Alt + Enter." :
             null;
-        if (note == null && !target.CanDisplay && FitButton.Visibility != Visibility.Visible)
+        if (note == null && !canDisplay && !changed && FitButton.Visibility != Visibility.Visible)
             return;
         Advice.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
         AdviceText.Text = note ?? "";
@@ -339,16 +346,20 @@ internal partial class ReaderWindow : Window
             Stop("Источник закрыт или отключён.");
             return;
         }
-        if (!_target.IsMonitor)
-            AdviceForWindow(_target);
-        if (ShowOverlay.IsChecked != true || !_target.CanDisplay || _result is null ||
-            _result.PadStamp != 0 && WritingPad.Stamp(_target) != _result.PadStamp)
+        if (_result?.CapturePaused == true)
         {
+            Advice.Visibility = Visibility.Collapsed;
+            _nextAdviceCheck = 0;
             _overlay?.Hide();
             return;
         }
-        var area = _target.Area();
-        if (area.Width != _result.Width || area.Height != _result.Height)
+        bool canDisplay = _target.CanDisplay;
+        var area = canDisplay ? _target.Area() : default;
+        bool mismatch = canDisplay && _result != null && !ReaderOverlay.FitsFrame(area, _result.Width, _result.Height);
+        if (!_target.IsMonitor)
+            AdviceForWindow(_target, area, canDisplay, mismatch);
+        if (ShowOverlay.IsChecked != true || !canDisplay || _result is null || mismatch ||
+            _result.PadStamp != 0 && WritingPad.Stamp(_target) != _result.PadStamp)
         {
             _overlay?.Hide();
             return;
@@ -408,6 +419,7 @@ internal partial class ReaderWindow : Window
         _fit?.Dispose();
         _fit = null;
         _exclusive = false;
+        _frameMismatch = false;
         _nextAdviceCheck = 0;
         Advice.Visibility = Visibility.Collapsed;
         CloudNotice.Visibility = Visibility.Collapsed;

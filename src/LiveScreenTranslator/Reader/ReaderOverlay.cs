@@ -33,6 +33,7 @@ internal sealed class ReaderOverlay : IDisposable
             Height = 1,
             Content = _surface
         };
+        _window.DpiChanged += (_, _) => _area = default;
         try
         {
             _handle = new WindowInteropHelper(_window).EnsureHandle();
@@ -50,6 +51,12 @@ internal sealed class ReaderOverlay : IDisposable
         if (!Desktop.ConfigureOverlay(_handle))
             throw new InvalidOperationException("Windows не смогла исключить слой перевода из захвата.");
     }
+
+    // Границы окна и кадра Windows могут быть округлены по-разному.
+    // Допуск задан в физических пикселях. Координаты надписей не растягиваем.
+    internal static bool FitsFrame(Int32Rect area, int width, int height) =>
+        area.Width > 0 && area.Height > 0 && width > 0 && height > 0 &&
+        Math.Abs(area.Width - width) <= 2 && Math.Abs(area.Height - height) <= 2;
 
     internal static Int32Rect Clip(Int32Rect area, Int32Rect desktop)
     {
@@ -84,8 +91,10 @@ internal sealed class ReaderOverlay : IDisposable
         }
         if (_area != viewport || Desktop.IsAbove(target, _handle))
         {
-            Desktop.PlaceOverlay(_handle, viewport);
+            // При переносе на другой монитор WPF может изменить размер прямо
+            // внутри SetWindowPos. В этом случае DpiChanged сбросит сохранённую область.
             _area = viewport;
+            Desktop.PlaceOverlay(_handle, viewport);
         }
         _surface.Update(lines, area.X - viewport.X, area.Y - viewport.Y, textSize);
     }
@@ -117,6 +126,12 @@ internal sealed class ReaderOverlay : IDisposable
         private static readonly Brush DarkEdge = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0));
         private TranslatedLine[] _lines = [];
         private int _dx, _dy, _textSize;
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            InvalidateVisual();
+        }
 
         internal void Update(IReadOnlyList<TranslatedLine> lines, int dx = 0, int dy = 0, int textSize = 0)
         {
