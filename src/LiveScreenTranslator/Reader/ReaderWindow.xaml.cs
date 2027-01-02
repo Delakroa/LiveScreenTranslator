@@ -16,6 +16,7 @@ internal partial class ReaderWindow : Window
     private ChatGptAuth? _auth;
     private ChatGptClient? _chat;
     private string? _preferredModel;
+    private int _waitMs = 3000;
     private bool _hybrid;
     private ReaderOverlay? _overlay;
     private Source? _target;
@@ -78,8 +79,13 @@ internal partial class ReaderWindow : Window
         Quiet.IsEnabled = !running && !_opening;
         Refresh.IsEnabled = Sources.IsEnabled = TryPad.IsEnabled = !running && !_opening;
         Toggle.IsEnabled = !_opening && Sources.SelectedItem is Source;
-        Toggle.Content = running ? "Остановить" : LocalModel.Available ? "Начать перевод" : "Распознать";
+        Toggle.Content = running ? "Остановить" : LocalModel.Available ? "Перевести на ПК" : "Распознать";
         Toggle.Opacity = Toggle.IsEnabled ? 1 : .55;
+        if (!running && _auth?.IsSignedIn == true && Status.Text != "Захват завершён")
+        {
+            Hint.Text = "ChatGPT подключён. Захват выключен";
+            Detail.Text = "Нажмите «Перевод с ChatGPT…», выберите окно и разрешите перевод.";
+        }
     }
 
     private void SourceChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -111,14 +117,19 @@ internal partial class ReaderWindow : Window
             _auth ??= new ChatGptAuth();
             _chat ??= new ChatGptClient(_auth.AccessTokenAsync);
             var source = Sources.SelectedItem as Source;
-            var dialog = new ChatGptWindow(_auth, _chat, source, _preferredModel) { Owner = this };
+            var dialog = new ChatGptWindow(_auth, _chat, source, _preferredModel, _waitMs) { Owner = this };
             bool? accepted = dialog.ShowDialog();
             _preferredModel = dialog.SelectedModel;
+            _waitMs = dialog.WaitMs;
             if (accepted == true && dialog.Approved is { } model &&
-                source is { IsMonitor: false } && ReferenceEquals(Sources.SelectedItem, source) && _auth.IsSignedIn)
+                dialog.ApprovedWindow is { IsMonitor: false, IsAlive: true } approved && _auth.IsSignedIn)
             {
-                Start(source, new CloudConsent(source, _chat, model.Id));
+                Reload(approved);
+                if (ReferenceEquals(Sources.SelectedItem, approved) && approved.HasSameCaption())
+                    Start(approved, new CloudConsent(approved, _chat, model.Id, _waitMs));
+                else Stop("Окно изменилось. Выберите его заново.");
             }
+            else if (!_auth.IsSignedIn) Stop();
         }
         catch (Exception)
         {
@@ -165,6 +176,7 @@ internal partial class ReaderWindow : Window
             Indicator.Fill = Brushes.Aquamarine;
             Hint.Text = "Ищу английский текст…";
             Detail.Text = "Если окно свёрнуто, разверните его.";
+            ShowNarrator();
             UpdateControls();
             _timer.Start();
             if (!source.IsMonitor)
@@ -212,16 +224,34 @@ internal partial class ReaderWindow : Window
             Detail.Text = "Переводим с английского на русский. Пока вы печатаете, оригинал остаётся на месте.";
         }
         int count = reading.Rows.Count(l => l.Translation.Length > 0);
+        int remote = reading.Rows.Count(l => l.FromCloud);
+        string sources = _hybrid ? $"   ·   ChatGPT {remote}" : "";
         Status.Text = reading.Pending ? (_hybrid ? "Перевожу…" : "Перевожу на ПК…") :
             !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
             reading.Lines.Length == 0 ? "Захват включён" :
-            $"Переведено {count} из {reading.Rows.Length}   ·   {reading.ElapsedMs} мс";
+            $"Переведено {count} из {reading.Rows.Length}{sources}   ·   {reading.ElapsedMs} мс";
         Status.ToolTip = "Время обработки последнего изменившегося кадра без ожидания захвата и вывода.";
         Paint();
     }
 
-    private void TranslationOptionsClick(object sender, RoutedEventArgs e) =>
-        _session?.SetOptions(Glossary.IsChecked == true, Dialogues.IsChecked == true);
+    private void TranslationOptionsClick(object sender, RoutedEventArgs e)
+    {
+        if (_session == null) return;
+        _session.SetOptions(Glossary.IsChecked == true, Dialogues.IsChecked == true);
+        ShowNarrator();
+    }
+
+    private void ShowNarrator()
+    {
+        Narrator.Text = _session?.NarratorGender switch
+        {
+            "m" => "Рассказчик · м. р.",
+            "f" => "Рассказчик · ж. р.",
+            _ => ""
+        };
+        Narrator.Visibility = Glossary.IsChecked == true && Narrator.Text.Length > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void SmallerClick(object sender, RoutedEventArgs e) => ChangeSize(-2);
     private void LargerClick(object sender, RoutedEventArgs e) => ChangeSize(2);
@@ -360,6 +390,7 @@ internal partial class ReaderWindow : Window
         _hotkey = false;
         _session?.Dispose();
         _session = null;
+        ShowNarrator();
         _overlay?.Dispose();
         _overlay = null;
         _fit?.Dispose();

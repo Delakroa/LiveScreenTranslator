@@ -58,6 +58,7 @@ internal static class HybridChecks
             time += 60000;
             Update(third);
             Check(!route.Pending(third.ModelText) && stub.Calls == 3 && route.Notice != null, "quota");
+            await CheckTimeoutsAsync(consent);
             window.Close();
             Check(!consent.Allows(source), "closed window");
             Console.WriteLine("OK consent, monitor isolation, dialogue selection, cooldown and quota");
@@ -65,12 +66,94 @@ internal static class HybridChecks
         finally { if (new WindowInteropHelper(window).Handle != 0) window.Close(); }
     }
 
+    private static async Task CheckTimeoutsAsync(CloudConsent consent)
+    {
+        static TranslationPlan Plan(string text) => TranslationPlan.Create(text, false);
+        var lost = Plan("The wind has changed.");
+        var first = Plan("We should get back to the village.");
+        var fast = Plan("Did you see the guard?");
+        var slow = Plan("I need to find my brother.");
+        var slower = Plan("The road winds through the forest.");
+        var duringPause = Plan("We have to leave now.");
+        var recovered = Plan("Did you see the tower?");
+        var stub = new SlowStub();
+        var gate = new object();
+        long time = 0;
+        var results = Channel.CreateUnbounded<(string, string)>();
+        var route = new DialogueCloud(consent.Window, consent with { Translator = stub, WaitMs = 100 },
+            gate, (text, answer) => results.Writer.TryWrite((text, answer)), () => time);
+        void Update(params TranslationPlan[] plans) { lock (gate) route.Update(plans); }
+        async Task Expect(TranslationPlan plan, string answer)
+        {
+            var actual = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            Check(actual == (plan.ModelText, answer), "timeout routing");
+            if (answer.Length == 0) await ExpectCancelled(plan);
+        }
+        async Task ExpectCancelled(TranslationPlan plan)
+        {
+            var cancelled = await stub.Cancelled.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            Check(cancelled == plan.ModelText, "provider cancellation");
+        }
+
+        try
+        {
+            // Снятая с экрана реплика не должна считаться первым тайм-аутом.
+            // Снимаем её при входе в провайдер, независимо от скорости потока WPF.
+            stub.OnFirstRequest = () => Update();
+            Update(lost);
+            await ExpectCancelled(lost);
+            Update(first);
+            await Expect(first, "");
+            stub.Quick = true;
+            Update(first, fast);
+            await Expect(fast, "Ты видел стражника?");
+            Check(route.Notice == null, "success after one timeout");
+
+            // Успех обнуляет счётчик. До паузы нужны два новых тайм-аута подряд.
+            stub.Quick = false;
+            Update(slow);
+            await Expect(slow, "");
+            Update(slow, slower);
+            await Expect(slower, "");
+            time = 14_999;
+            Update(slow, slower, duringPause);
+            Check(!route.Pending(duringPause.ModelText), "timeout cooldown");
+            time = 15_000;
+            stub.Quick = true;
+            Update(slow, slower, duringPause, recovered);
+            await Expect(recovered, "Ты видел башню?");
+            Check(route.Notice == null && stub.Calls.SequenceEqual(
+                new[] { lost, first, fast, slow, slower, recovered }.Select(p => p.ModelText)), "timeout replay");
+        }
+        finally { lock (gate) route.CancelAll(); }
+    }
+
+    private sealed class SlowStub : ICloudTranslator
+    {
+        internal Action? OnFirstRequest;
+        internal readonly Channel<string> Cancelled = Channel.CreateUnbounded<string>();
+        internal readonly System.Collections.Concurrent.ConcurrentQueue<string> Calls = new();
+        internal bool Quick;
+
+        public async Task<string> TranslateAsync(string model, string english, CancellationToken token,
+            string? narratorGender = null)
+        {
+            Calls.Enqueue(english);
+            if (Quick) return english.Contains("tower") ? "Ты видел башню?" : "Ты видел стражника?";
+            Interlocked.Exchange(ref OnFirstRequest, null)?.Invoke();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { Cancelled.Writer.TryWrite(english); }
+            throw new InvalidOperationException("Ожидалась отмена запроса.");
+        }
+    }
+
     private sealed class Stub : ICloudTranslator
     {
         internal int Calls;
         internal CloudFailure? Failure = CloudFailure.Offline;
 
-        public Task<string> TranslateAsync(string model, string english, CancellationToken token)
+        public Task<string> TranslateAsync(string model, string english, CancellationToken token,
+            string? narratorGender = null)
         {
             Interlocked.Increment(ref Calls);
             if (Failure is { } failure)

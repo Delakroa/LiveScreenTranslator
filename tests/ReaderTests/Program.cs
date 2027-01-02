@@ -38,6 +38,8 @@ internal static class Program
                     await OcrBenchmark.RunAsync();
                 else if (args.Contains("--prompts"))
                     await PromptTrial.RunAsync(engine);
+                else if (args.Contains("--narrator"))
+                    await ReaderTests.NarratorTrial.RunAsync(engine);
                 else
                 {
                     WindowFitTest.Verify();

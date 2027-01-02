@@ -17,6 +17,8 @@ internal static class ChatGptClientChecks
     internal static async Task RunAsync()
     {
         await RequestsAsync();
+        await NarratorAsync();
+        await ReasoningAsync();
         using var denied = new ChatGptClient(_ => Task.FromResult(""), new Handler((_, _) =>
             throw new InvalidOperationException("request without access token")));
         try
@@ -90,6 +92,62 @@ internal static class ChatGptClientChecks
         }
         catch (CloudException ex) when (ex.Kind == CloudFailure.Invalid) { }
         Check(calls == 2 && grants == 2, "unexpected access");
+    }
+
+    private static async Task NarratorAsync()
+    {
+        const string line = "I crossed the bridge.";
+        var instructions = new List<string>();
+        using var client = new ChatGptClient(_ => Task.FromResult("fake-access"), new Handler(async (request, ct) =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = json.RootElement;
+            instructions.Add(body.GetProperty("instructions").GetString()!);
+            Check(body.GetProperty("input").EnumerateArray().Single().GetProperty("content").GetString() == line,
+                "modified user input");
+            return Reply(200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Я перешёл мост.\"}\n\n" + End);
+        }));
+        foreach (var gender in new[] { null, "m", "f", "PrivateWindow", null })
+            await client.TranslateAsync("test-b", line, default, gender);
+        Check(instructions[1].Contains("мужской род") && instructions[2].Contains("женский род") &&
+            instructions[1].Contains("прямой речи") && instructions[2].Contains("других персонажей") &&
+            !instructions[0].Contains("рассказчика") && instructions[0] == instructions[3] &&
+            instructions[0] == instructions[4], "narrator instruction leaked across profiles");
+    }
+
+    private static async Task ReasoningAsync()
+    {
+        int calls = 0;
+        using var client = new ChatGptClient(_ => Task.FromResult("fake-access"), new Handler(async (request, ct) =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = json.RootElement;
+            string? expected = ++calls switch { 1 or 5 => "none", 2 or 3 or 4 => "low", _ => null };
+            bool present = body.TryGetProperty("reasoning", out var reasoning);
+            Check(expected == null ? !present : present && reasoning.GetProperty("effort").GetString() == expected,
+                "wrong reasoning effort or unexpected retry");
+            return calls switch
+            {
+                1 => Reply(400, """{"error":{"code":"unsupported_value","param":"model"}}"""),
+                2 => Reply(400, """{"error":{"code":"unsupported_parameter","param":"reasoning"}}"""),
+                3 => Reply(503, """{"error":{"code":"unsupported_value","param":"reasoning.effort"}}"""),
+                4 => Reply(400, """{"error":{"code":"subscription_sharing_unsupported_capability","param":"reasoning.effort"}}"""),
+                5 => Reply(400, """{"error":{"code":"unsupported_value","param":"reasoning.effort"}}"""),
+                _ => Reply(200, Start + End)
+            };
+        }));
+        string[] models = ["gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6-luna",
+            "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6-luna-other"];
+        for (int i = 0; i < models.Length; i++)
+        {
+            try
+            {
+                await client.TranslateAsync(models[i], "Translate this sentence.", default);
+                Check(i >= 5, "unexpected success after rejection");
+            }
+            catch (CloudException ex) when (i < 5 && ex.Kind == (i == 2 ? CloudFailure.Busy : CloudFailure.Invalid)) { }
+            Check(calls == i + 1, "unexpected reasoning retry");
+        }
     }
 
     private static async Task ExpectAsync(int status, string body, CloudFailure kind)
