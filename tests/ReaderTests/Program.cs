@@ -26,6 +26,8 @@ internal static class Program
                     await TypeTests.VerifyAsync();
                 else if (args.Contains("--benchmark"))
                     await OcrBenchmark.RunAsync();
+                else if (args.Contains("--prompts"))
+                    await PromptTrial.RunAsync(engine);
                 else
                 {
                     WindowFitTest.Verify();
@@ -146,6 +148,29 @@ internal static class Program
         Check(term.Rows.Length == 1 && term.Rows[0].FromGlossary &&
             term.Rows[0].Translation == "Выбрать персонажа", "dictionary switch");
         Console.WriteLine("OK dictionary switch");
+
+        text.Text = "Press [Space] to jump";
+        var jump = await NextFinal();
+        Check(jump.Rows.Length == 1 && jump.Rows[0].IsPrompt && jump.Rows[0].FromGlossary &&
+            jump.Lines[0].Translation == "Нажмите [Space], чтобы прыгнуть", "keyboard label");
+        Present(jump.Lines);
+        session.SetOptions(glossary: false, joinDialogues: true);
+        var guarded = await NextFinal();
+        Check(guarded.Rows.Length == 1 && !guarded.Rows[0].FromGlossary &&
+            (guarded.Lines[0].Translation == "" || guarded.Lines[0].Translation.Contains("[Space]")),
+            "unsafe answer when glossary is disabled");
+        session.SetOptions(glossary: true, joinDialogues: true);
+        Check((await NextFinal()).Rows.Single().FromGlossary, "restore prompt after raw answer");
+
+        text.Text = "Hold [X] to light the lantern.";
+        var held = await NextFinal();
+        Check(held.Rows.Single().IsPrompt && !held.Rows[0].FromGlossary &&
+            held.Lines.Single().Translation.StartsWith("Удерживайте [X], чтобы "), "translated action");
+        text.Text = "Press [Y] to light the lantern.";
+        var changed = await NextFinal();
+        Check(changed.Lines.Single().Translation ==
+            held.Lines[0].Translation.Replace("Удерживайте [X]", "Нажмите [Y]"), "changed binding");
+        Console.WriteLine("OK protected controls, model translation and key change");
 
         async Task<Reading> NextFinal()
         {

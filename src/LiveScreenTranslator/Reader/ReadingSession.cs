@@ -1,11 +1,10 @@
 using System.Diagnostics;
-using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using LiveScreenTranslator.Capture;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount);
+internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt);
 internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs);
 
 internal sealed class ReadingSession : IDisposable
@@ -23,7 +22,7 @@ internal sealed class ReadingSession : IDisposable
     private readonly bool _quiet;
     private bool _glossary, _joinDialogues;
     private TextBlockGroup[] _groups = [];
-    private readonly Dictionary<string, string> _terms = new(StringComparer.Ordinal);
+    private TranslationPlan[] _plans = [];
     private IReadOnlyList<OcrLine> _lines = [];
     private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
@@ -145,17 +144,13 @@ internal sealed class ReadingSession : IDisposable
     {
         _groups = _joinDialogues ? DialogueGrouping.Group(_lines) :
             _lines.Select(l => new TextBlockGroup(l.Text, [l])).ToArray();
-        _terms.Clear();
-        if (_glossary)
-            foreach (var group in _groups)
-                if (group.Lines.Length == 1 && GameGlossary.Lookup(group.Text) is string term)
-                    _terms[group.Text] = term;
-        if (_enginePath != null && _groups.Any(NeedsModel))
+        _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
+        if (_enginePath != null && _plans.Any(NeedsModel))
             _changes.Writer.TryWrite(true);
     }
 
-    private bool NeedsModel(TextBlockGroup group) =>
-        !_terms.ContainsKey(group.Text) && !_cache.ContainsKey(group.Text);
+    private bool NeedsModel(TranslationPlan plan) =>
+        plan.Term == null && !_cache.ContainsKey(plan.ModelText);
 
     private async Task TranslateAsync(CancellationToken token)
     {
@@ -175,7 +170,7 @@ internal sealed class ReadingSession : IDisposable
                     string[] batch;
                     lock (_gate)
                     {
-                        batch = _groups.Where(NeedsModel).Select(g => g.Text).Distinct().Take(8).ToArray();
+                        batch = _plans.Where(NeedsModel).Select(p => p.ModelText).Distinct().Take(8).ToArray();
                     }
                     if (batch.Length == 0)
                         break;
@@ -188,12 +183,12 @@ internal sealed class ReadingSession : IDisposable
                         // Оставляем текущие надписи даже на густо заполненном экране.
                         if (_cache.Count > 512)
                         {
-                            var current = _groups.Select(g => g.Text).ToHashSet();
+                            var current = _plans.Select(p => p.ModelText).ToHashSet();
                             foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
                                 _cache.Remove(key);
                         }
                         // Ответ старому кадру может пригодиться только для совпавших строк нового.
-                        if (_groups.Any(g => batch.Contains(g.Text) && !_terms.ContainsKey(g.Text)))
+                        if (_plans.Any(p => p.Term == null && batch.Contains(p.ModelText)))
                             Publish();
                     }
                 }
@@ -207,11 +202,9 @@ internal sealed class ReadingSession : IDisposable
 
     internal static string CheckTranslation(string original, string translation)
     {
-        // Не закрываем оригинал, если модель потеряла или изменила явное число.
-        static IEnumerable<string> Numbers(string s) => Regex.Matches(s, @"[0-9]+").Select(m => m.Value);
         if (string.IsNullOrWhiteSpace(translation) || original == translation ||
             !translation.Any(c => c is >= 'А' and <= 'я' or 'Ё' or 'ё') ||
-            (original.Any(char.IsAsciiDigit) && !Numbers(original).SequenceEqual(Numbers(translation))))
+            !TranslationGuard.PreservesTokens(original, translation))
             return "";
         return translation.Trim();
     }
@@ -221,17 +214,18 @@ internal sealed class ReadingSession : IDisposable
     {
         if (_stop.IsCancellationRequested)
             return;
-        bool pending = _enginePath != null && _groups.Any(NeedsModel);
+        bool pending = _enginePath != null && _plans.Any(NeedsModel);
         var rows = new List<Readout>(_groups.Length);
         var lines = new List<TranslatedLine>(_lines.Count);
         var backgrounds = new Dictionary<OcrLine, CaptionBackdrop>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < _lines.Count; ++i)
             backgrounds[_lines[i]] = _backgrounds[i];
-        foreach (var group in _groups)
+        for (int j = 0; j < _groups.Length; j++)
         {
-            bool term = _terms.TryGetValue(group.Text, out var match);
-            string translation = match ?? _cache.GetValueOrDefault(group.Text, "");
-            rows.Add(new Readout(group.Text, translation, term, group.Lines.Length));
+            var group = _groups[j];
+            var plan = _plans[j];
+            string translation = plan.Term ?? plan.Resolve(_cache.GetValueOrDefault(plan.ModelText, ""));
+            rows.Add(new Readout(group.Text, translation, plan.Term != null, group.Lines.Length, plan.Prompt != null));
             var parts = DialogueLayout.Split(translation, group.Lines);
             // Если одна фраза короче числа строк, закрываем остаток оригинала тем же фоном.
             for (int i = 0; i < group.Lines.Length; i++)

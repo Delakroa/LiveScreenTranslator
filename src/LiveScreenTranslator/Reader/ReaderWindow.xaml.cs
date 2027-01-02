@@ -138,10 +138,12 @@ internal partial class ReaderWindow : Window
         _result = reading;
         if (updateTable)
         {
+            bool complete = !reading.Pending && LocalModel.Available;
             Rows.ItemsSource = reading.Rows.Select(line => new
             {
                 line.Original,
-                Badge = line.FromGlossary ? "словарь" : line.LineCount > 1 ? "реплика" : "",
+                Badge = complete && line.Translation.Length == 0 ? "оригинал" :
+                    line.FromGlossary ? "словарь" : line.IsPrompt ? "подсказка" : line.LineCount > 1 ? "реплика" : "",
                 Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
             }).ToArray();
         }

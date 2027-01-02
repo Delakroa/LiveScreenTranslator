@@ -66,6 +66,8 @@ internal static class Program
         Console.WriteLine($"PASS: {checks.Length} translation checks");
         VerifyPresentation();
         DialogueChecks.Verify();
+        TranslationGuardChecks.Verify();
+        ControlPromptChecks.Verify();
         VerifyHeight();
     }
 
