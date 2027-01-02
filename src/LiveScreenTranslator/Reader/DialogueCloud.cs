@@ -5,8 +5,17 @@ namespace LiveScreenTranslator.Reader;
 // Одно нажатие «Разрешить» действует только для выбранного объекта Source и одного сеанса.
 internal sealed record CloudConsent(Source Window, ICloudTranslator Translator, string Model, int WaitMs = 3000)
 {
-    internal bool Allows(Source source) => ReferenceEquals(Window, source) &&
-        !source.IsMonitor && source.IsAlive && !string.IsNullOrWhiteSpace(Model);
+    private int _revoked;
+    internal bool Revoked => Volatile.Read(ref _revoked) != 0;
+
+    internal bool Allows(Source source)
+    {
+        if (!ReferenceEquals(Window, source) || source.IsMonitor || string.IsNullOrWhiteSpace(Model) || Revoked)
+            return false;
+        // Возврат прежнего заголовка не возобновляет разрешение.
+        if (!source.HasSameCaption()) Interlocked.Exchange(ref _revoked, 1);
+        return !Revoked;
+    }
 }
 
 // Изменение планов, приём ответа и остановка сериализуются с публикацией кадра.
@@ -20,6 +29,17 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
     private long _retryAfter;
     private int _timeouts;
     internal string? Notice { get; private set; }
+    internal bool Disabled { get; private set; }
+
+    // Чтение заголовка у окна того же процесса может потребовать потока UI. Вызывать вне gate.
+    internal bool CheckWindow() => consent.Allows(source);
+
+    private void Disable()
+    {
+        Disabled = true;
+        CancelAll();
+        Notice = "Окно закрыто или заголовок изменился. ChatGPT отключён. Чтобы подключить его снова, остановите захват и выберите окно заново.";
+    }
 
     internal static bool IsDialogue(TranslationPlan plan)
     {
@@ -37,6 +57,12 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
 
     internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0, string? narratorGender = null)
     {
+        if (Disabled) return;
+        if (consent.Revoked)
+        {
+            Disable();
+            return;
+        }
         var visible = missing.Where(IsDialogue).Select(p => p.ModelText).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _active.Keys.Where(k => !visible.Contains(k)).ToArray())
             Cancel(key);
@@ -45,7 +71,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
         {
             if (_active.ContainsKey(text) || _local.Contains(text)) continue;
             // При перегрузке не накапливаем очередь и не перезаписываем уже выбранный перевод на ПК.
-            if (_active.Count >= 2 || Now < _retryAfter || !consent.Allows(source))
+            if (_active.Count >= 2 || Now < _retryAfter)
             {
                 _local.Add(text);
                 continue;
@@ -58,6 +84,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
 
     private async Task TranslateAsync(string text, CancellationTokenSource stop, long padStamp, string? narratorGender)
     {
+        bool CanSend() => !stop.IsCancellationRequested && CheckWindow() && WritingPad.Stamp(source) == padStamp;
         string answer = "";
         CloudFailure? failure = null;
         try
@@ -65,10 +92,10 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
             // Отсекаем меняющиеся кадры, даже если OCR уже увидел точку.
             await Task.Delay(140, stop.Token);
             stop.CancelAfter(Math.Clamp(consent.WaitMs, 100, 8000));
-            if (consent.Allows(source) && WritingPad.Stamp(source) == padStamp)
+            if (CanSend())
             {
                 stop.Token.ThrowIfCancellationRequested();
-                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token, narratorGender)
+                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token, narratorGender, CanSend)
                     .WaitAsync(stop.Token);
                 answer = ReadingSession.CheckTranslation(text, result);
             }
@@ -77,6 +104,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
         catch (CloudException ex) { failure = ex.Kind; }
         catch (Exception) { failure = CloudFailure.Offline; }
 
+        bool allowed = CheckWindow();
         lock (gate)
         {
             using (stop)
@@ -84,9 +112,15 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
                 if (!_active.TryGetValue(text, out var current) || current != stop) return;
                 _active.Remove(text);
                 if (WritingPad.Stamp(source) != padStamp) return;
+                if (!allowed || consent.Revoked)
+                {
+                    Disable();
+                    completed(text, "");
+                    return;
+                }
                 bool timedOut = stop.IsCancellationRequested;
                 if (!timedOut) _timeouts = 0;
-                if (timedOut || !consent.Allows(source))
+                if (timedOut)
                     failure = CloudFailure.Offline;
 
                 if (failure != null)

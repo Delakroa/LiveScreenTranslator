@@ -49,6 +49,10 @@ internal static class DialogueFallbackChecks
             "a stale answer cannot split the new dialogue");
         cache[other.Text] = "Слышишь?";
         Check(Current().All(g => g.Lines.Length == 1), "fewer words than rows");
+        var accepted = DialogueFallback.Expand(groups, cache, new HashSet<string> { other.Text });
+        Check(accepted[^1] == other && !accepted[^1].IsFallback &&
+            accepted[1].IsFallback && accepted[2].IsFallback && !accepted[0].IsFallback,
+            "keep concise cloud reply whole and mark only children of local fallback");
 
         var coins = Group(Row("Find 3 gold coins", 240), Row("before the gate closes.", 270));
         cache[coins.Text] = ReadingSession.CheckTranslation(coins.Text, "Найдите монеты до закрытия ворот.");
@@ -124,6 +128,52 @@ internal static class DialogueFallbackChecks
         replies[2] = "Найдёшь все 3?";
         Check(DialogueSentences.Assemble(requests, replies)[1] == "",
             "number moved between sentences");
+        VerifyBatches(Check);
         Console.WriteLine($"PASS: {checks} dialogue fallback checks");
+    }
+
+    private static void VerifyBatches(Action<bool, string> check)
+    {
+        static string[] GroupSix(IEnumerable<string> sentences) =>
+            sentences.Chunk(6).Select(group => string.Join(' ', group)).ToArray();
+
+        var numbers = Enumerable.Range(1, 48).ToArray();
+        var source = numbers.Select(n => $"I saw Sky near gate {n} today.").ToArray();
+        var aliases = source.Select(s => s.Replace("Sky", "Molly")).ToArray();
+        var replies = new Dictionary<string, string>();
+        foreach (int n in numbers)
+        {
+            replies[source[n - 1]] = $"Я видела Скай у ворот {n}.";
+            // Каждое третье имя потеряно. Повторить нужно 16 отдельных предложений.
+            replies[aliases[n - 1]] = n % 3 == 0 ? $"Я стояла у ворот {n}." : $"Я видела Молли у ворот {n}.";
+        }
+
+        var calls = new List<string[]>();
+        Task<string[]> Translate(string[] texts, CancellationToken token)
+        {
+            calls.Add(texts);
+            return Task.FromResult(texts.Select(t => replies[t]).ToArray());
+        }
+
+        var batch = GroupSix(source);
+        var plain = DialogueSentences.TranslateAsync(Translate, batch, CancellationToken.None).GetAwaiter().GetResult();
+        check(calls.Select(c => c.Length).SequenceEqual([12, 12, 12, 12]) &&
+            calls.SelectMany(c => c).SequenceEqual(source), "eight dialogues of six sentences, no glossary");
+        check(plain.SequenceEqual(GroupSix(source.Select(s => replies[s]))), "plain dialogue order");
+
+        calls.Clear();
+        var names = CharacterNames.Parse("""
+            [
+              {"Process":"Sample","English":"Sky","Russian":"Скай","Gender":"f"},
+              {"Process":"Sample","English":"Tim","Russian":"Тим","Gender":"m","Narrator":true}
+            ]
+            """, "Sample");
+        var named = DialogueSentences.TranslateAsync(Translate, batch, CancellationToken.None, names)
+            .GetAwaiter().GetResult();
+        var retry = source.Where((_, i) => (i + 1) % 3 == 0);
+        check(calls.Select(c => c.Length).SequenceEqual([12, 12, 12, 12, 12, 4]) &&
+            calls.SelectMany(c => c).SequenceEqual(aliases.Concat(retry)), "batch aliases and retry only lost names");
+        check(named.SequenceEqual(GroupSix(numbers.Select(n => $"Я видел Скай у ворот {n}."))),
+            "restore sentence order, names and narrator agreement after retry");
     }
 }

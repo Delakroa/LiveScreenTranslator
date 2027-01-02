@@ -164,7 +164,12 @@ internal partial class ReaderWindow : Window
                 error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }),
                 quiet: Quiet.IsChecked == true, glossary: Glossary.IsChecked == true,
                 joinDialogues: Dialogues.IsChecked == true, cloud: cloud);
-            _hybrid = cloud != null;
+            if (cloud != null && !_session.HasCloud)
+            {
+                Stop("Окно изменилось. Выберите его заново.");
+                return;
+            }
+            _hybrid = _session.HasCloud;
             if (_hybrid)
             {
                 Mode.Text = "EN  →  RU    ·    ПК + ChatGPT";
@@ -194,8 +199,14 @@ internal partial class ReaderWindow : Window
             return;
         SizeControls.Visibility = reading.PadStamp == 0 ? Visibility.Visible : Visibility.Collapsed;
         PadSize.Visibility = reading.PadStamp != 0 ? Visibility.Visible : Visibility.Collapsed;
-        CloudNotice.Text = reading.CloudNotice ?? "";
-        CloudNotice.Visibility = reading.CloudNotice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (reading.CloudDisabled)
+        {
+            Mode.Text = "EN  →  RU    ·    ChatGPT отключён";
+            Mode.ToolTip = null;
+        }
+        CloudNotice.Text = string.Join(Environment.NewLine,
+            new[] { reading.CloudNotice, reading.LocalNotice }.Where(n => n != null));
+        CloudNotice.Visibility = CloudNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         bool updateTable = _result == null || _result.Pending != reading.Pending ||
             !_result.Rows.SequenceEqual(reading.Rows);
         _result = reading;
@@ -225,8 +236,9 @@ internal partial class ReaderWindow : Window
         }
         int count = reading.Rows.Count(l => l.Translation.Length > 0);
         int remote = reading.Rows.Count(l => l.FromCloud);
-        string sources = _hybrid ? $"   ·   ChatGPT {remote}" : "";
-        Status.Text = reading.Pending ? (_hybrid ? "Перевожу…" : "Перевожу на ПК…") :
+        bool hybrid = _hybrid && !reading.CloudDisabled;
+        string sources = hybrid ? $"   ·   ChatGPT {remote}" : "";
+        Status.Text = reading.Pending ? (hybrid ? "Перевожу…" : "Перевожу на ПК…") :
             !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
             reading.Lines.Length == 0 ? "Захват включён" :
             $"Переведено {count} из {reading.Rows.Length}{sources}   ·   {reading.ElapsedMs} мс";

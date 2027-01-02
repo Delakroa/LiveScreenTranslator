@@ -29,7 +29,8 @@ internal sealed record Source(nint Handle, bool IsMonitor, string Caption, uint 
 
     internal bool HasSameCaption()
     {
-        var title = new StringBuilder(512);
+        // Список хранит до 511 символов. Лишний символ не даст принять обрезанный заголовок.
+        var title = new StringBuilder(513);
         return !IsMonitor && IsAlive && GetWindowText(Handle, title, title.Capacity) > 0 && title.ToString() == Caption;
     }
 

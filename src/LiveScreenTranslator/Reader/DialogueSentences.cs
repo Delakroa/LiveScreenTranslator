@@ -34,20 +34,23 @@ internal static class DialogueSentences
         "Co", "Inc", "Ltd", "Esq", "vs", "etc", "approx", "Dept"
     };
 
-    internal static async Task<string[]> TranslateAsync(LocalModel model, string[] batch, CancellationToken token,
-        CharacterNames? glossary = null)
+    internal static Task<string[]> TranslateAsync(LocalModel model, string[] batch, CancellationToken token,
+        CharacterNames? glossary = null) => TranslateAsync(model.TranslateAsync, batch, token, glossary);
+
+    internal static async Task<string[]> TranslateAsync(Func<string[], CancellationToken, Task<string[]>> translate,
+        string[] batch, CancellationToken token, CharacterNames? glossary = null)
     {
-        // Модель иногда пропускает вопрос в середине длинной реплики. Передаём
-        // предложения по отдельности, сохраняя один запрос и исходный порядок.
+        // Модель иногда пропускает вопрос в середине длинной реплики.
+        // Передаём предложения по отдельности, собираем в исходном порядке.
         var groups = batch.Select(Split).ToArray();
         var parts = groups.SelectMany(group => group).ToArray();
         if (glossary == null)
-            return Assemble(groups, await model.TranslateAsync(parts, token).ConfigureAwait(false));
+            return Assemble(groups, await TranslatePartsAsync(parts).ConfigureAwait(false));
 
         var plain = parts.Select(DialogueEnglish.Normalize).ToArray();
         var names = plain.Select(glossary.Prepare).ToArray();
         var inputs = plain.Select((text, i) => names[i]?.Text ?? text).ToArray();
-        var answers = await model.TranslateAsync(inputs, token).ConfigureAwait(false);
+        var answers = await TranslatePartsAsync(inputs).ConfigureAwait(false);
         var retry = new List<int>();
         for (int i = 0; i < answers.Length; i++)
         {
@@ -57,10 +60,29 @@ internal static class DialogueSentences
         }
         if (retry.Count > 0)
         {
-            var fallback = await model.TranslateAsync(retry.Select(i => plain[i]).ToArray(), token).ConfigureAwait(false);
+            var fallback = await TranslatePartsAsync(retry.Select(i => plain[i]).ToArray()).ConfigureAwait(false);
             for (int j = 0; j < retry.Count; j++) answers[retry[j]] = fallback[j];
         }
         return Assemble(groups, answers, glossary.NarratorGender);
+
+        // Восемь реплик могут дать до 48 предложений. Ограничиваем каждый
+        // запрос к локальному процессу, включая повтор без подстановки имён.
+        async Task<string[]> TranslatePartsAsync(string[] texts)
+        {
+            const int limit = 12;
+            if (texts.Length <= limit)
+                return await translate(texts, token).ConfigureAwait(false);
+
+            var result = new string[texts.Length];
+            for (int start = 0; start < texts.Length; start += limit)
+            {
+                token.ThrowIfCancellationRequested();
+                var chunk = texts[start..Math.Min(start + limit, texts.Length)];
+                var translated = await translate(chunk, token).ConfigureAwait(false);
+                translated.CopyTo(result, start);
+            }
+            return result;
+        }
     }
 
     internal static string[] Split(string text)

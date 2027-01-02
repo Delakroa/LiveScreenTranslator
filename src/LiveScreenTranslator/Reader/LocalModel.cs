@@ -35,8 +35,16 @@ internal sealed class LocalModel : IDisposable
             info.Environment["OPENBLAS_NUM_THREADS"] = "1";
         }
         _worker = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить локальную модель.");
-        _worker.BeginErrorReadLine();
-        _ready = _worker.StandardOutput.ReadLineAsync();
+        try
+        {
+            _worker.BeginErrorReadLine();
+            _ready = _worker.StandardOutput.ReadLineAsync();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     internal async Task WaitAsync(CancellationToken token)
@@ -45,7 +53,7 @@ internal sealed class LocalModel : IDisposable
             throw new InvalidOperationException("Не удалось загрузить модель. Проверьте папку engine.");
     }
 
-    // Запросы последовательные. После тайм-аута весь сеанс завершается.
+    // После ошибки или тайм-аута старый процесс больше нельзя использовать для следующих ответов.
     internal async Task<string[]> TranslateAsync(string[] text, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -55,6 +63,26 @@ internal sealed class LocalModel : IDisposable
         if (line is null || JsonSerializer.Deserialize<string[]>(line) is not { } answers || answers.Length != text.Length)
             throw new InvalidOperationException("Не получен ответ от локальной модели.");
         return answers;
+    }
+
+    // За один сеанс разрешён один перезапуск, включая сбои при загрузке модели.
+    internal static async Task RunWithRecoveryAsync(Func<Task> run, Action<bool> report, CancellationToken token)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (token.IsCancellationRequested) return;
+            try
+            {
+                await run();
+                return;
+            }
+            catch (Exception) when (token.IsCancellationRequested) { return; }
+            catch (Exception)
+            {
+                report(attempt == 0);
+                if (attempt == 0) await Task.Delay(400, token);
+            }
+        }
     }
 
     public void Dispose()

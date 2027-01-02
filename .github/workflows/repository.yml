@@ -41,6 +41,8 @@ jobs:
         run: dotnet run --project tests/CaptionTests -c Release
       - name: Verify ChatGPT sign-in and translation with test responses
         run: dotnet run --project tests/ReaderTests -c Release -- --cloud
+      - name: Verify worker protocol and model failure handling
+        run: python -I -B tests/worker_checks.py
       - name: Verify the portable package
         shell: pwsh
         run: ./scripts/Publish-Windows.ps1

@@ -90,7 +90,8 @@ internal static class PadChecks
     {
         internal ConcurrentQueue<(string Model, string Text, long Time)> Requests { get; } = new();
 
-        public Task<string> TranslateAsync(string model, string english, CancellationToken token, string? narratorGender = null)
+        public Task<string> TranslateAsync(string model, string english, CancellationToken token,
+            string? narratorGender = null, Func<bool>? canSend = null)
         {
             Requests.Enqueue((model, english, Stopwatch.GetTimestamp()));
             return Task.FromResult(Russian);
