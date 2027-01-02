@@ -4,8 +4,13 @@ using LiveScreenTranslator.Capture;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt);
-internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs);
+internal sealed record Readout(string Original, string Translation, bool FromGlossary, int LineCount, bool IsPrompt,
+    bool FromCloud = false);
+internal sealed record Reading(int Width, int Height, TranslatedLine[] Lines, Readout[] Rows, bool Pending, long ElapsedMs,
+    string? CloudNotice = null, long PadStamp = 0)
+{
+    internal WritingState PadState => WritingPad.StateOf(PadStamp);
+}
 
 internal sealed class ReadingSession : IDisposable
 {
@@ -20,6 +25,8 @@ internal sealed class ReadingSession : IDisposable
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _fromCloud = new(StringComparer.Ordinal);
+    private readonly DialogueCloud? _cloud;
     private readonly string? _enginePath;
     private readonly bool _quiet;
     private bool _glossary, _joinDialogues;
@@ -32,10 +39,11 @@ internal sealed class ReadingSession : IDisposable
     private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
     private long _timestamp;
+    private long _padStamp;
     private int _disposed;
 
     internal ReadingSession(Source target, string? enginePath, Action<Reading> onResult, Action<string> onError,
-        bool quiet = false, bool glossary = false, bool joinDialogues = true)
+        bool quiet = false, bool glossary = false, bool joinDialogues = true, CloudConsent? cloud = null)
     {
         _source = target;
         _names = enginePath == null ? CharacterNames.Empty : CharacterNames.Load(target);
@@ -45,6 +53,8 @@ internal sealed class ReadingSession : IDisposable
         _joinDialogues = joinDialogues && enginePath != null;
         _onResult = onResult;
         _onError = onError;
+        if (enginePath != null && cloud?.Allows(target) == true)
+            _cloud = new DialogueCloud(target, cloud, _gate, CompleteCloud);
         _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail, intervalMs: quiet ? 500 : 200);
         _ = Task.Run(RunAsync);
     }
@@ -88,21 +98,26 @@ internal sealed class ReadingSession : IDisposable
                 // Один кадр остаётся в памяти до следующего сравнения, включая паузы на статичном экране.
                 var last = previous;
                 previous = frame;
+                long stamp = WritingPad.Stamp(_source);
+                bool padChanged = stamp != _padStamp;
                 using (last)
                 {
-                    if (!heights.NeedsConfirmation && last != null && last.Width == frame.Width && last.Height == frame.Height &&
+                    if (!padChanged && !heights.NeedsConfirmation && last != null && last.Width == frame.Width && last.Height == frame.Height &&
                         IsSameFrame(last.Bytes, frame.Bytes, frame.Width, frame.Height))
                         continue;
                 }
-                var raw = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token, _quiet);
-                int top = WindowFit.ClientTop(_source, frame.Width, frame.Height);
+                var state = WritingPad.StateOf(stamp);
+                IReadOnlyList<OcrLine> raw = state is WritingState.None or WritingState.Ready
+                    ? await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token, _quiet) : [];
+                if (stamp != 0 && WritingPad.Stamp(_source) != stamp) continue;
+                int top = stamp == 0 ? WindowFit.ClientTop(_source, frame.Width, frame.Height) : WritingPad.HeaderPixels(_source);
                 if (top > 0)
                     raw = raw.Where(l => l.Bounds.Y + l.Bounds.Height > top).ToArray();
                 bool sameSize = _width == frame.Width && _height == frame.Height;
                 var lines = heights.Track(sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw, !sameSize);
                 var backgrounds = lines.Select(line =>
                     CaptionBackdrop.Sample(frame.Bytes, frame.Width, frame.Height, line.Bounds)).ToArray();
-                bool unchanged = sameSize && _lines.SequenceEqual(lines);
+                bool unchanged = !padChanged && sameSize && _lines.SequenceEqual(lines);
                 if (unchanged)
                 {
                     for (int i = 0; i < backgrounds.Length; ++i)
@@ -113,12 +128,14 @@ internal sealed class ReadingSession : IDisposable
                 }
                 lock (_gate)
                 {
-                    if (!sameSize)
+                    if (padChanged) _cloud?.CancelAll();
+                    if (!sameSize || padChanged)
                     {
                         _preview = new();
                         _tail = null;
                     }
                     if (!unchanged) _lines = lines;
+                    _padStamp = stamp;
                     _backgrounds = backgrounds;
                     _width = frame.Width;
                     _height = frame.Height;
@@ -146,7 +163,12 @@ internal sealed class ReadingSession : IDisposable
         {
             if (_enginePath == null || Volatile.Read(ref _disposed) != 0)
                 return;
-            if (_glossary != glossary) _cache.Clear();
+            _cloud?.CancelAll();
+            if (_glossary != glossary)
+            {
+                _cache.Clear();
+                _fromCloud.Clear();
+            }
             _glossary = glossary;
             _joinDialogues = joinDialogues;
             _preview = new();
@@ -165,18 +187,48 @@ internal sealed class ReadingSession : IDisposable
             ? DialogueTail.Observe(_sourceGroups, _tail, Environment.TickCount64, _quiet)
             : null;
         PreparePlans();
-        if (_enginePath != null && _plans.Any(NeedsModel))
-            _changes.Writer.TryWrite(true);
     }
 
     private void PreparePlans()
     {
         _groups = DialogueFallback.Expand(_sourceGroups, _cache);
         _plans = _groups.Select(g => TranslationPlan.Create(g.Text, _glossary && g.Lines.Length == 1)).ToArray();
+        if (_enginePath == null || Volatile.Read(ref _disposed) != 0) return;
+        _cloud?.Update(_plans.Where(NeedsModel), _padStamp);
+        if (_plans.Any(NeedsLocal)) _changes.Writer.TryWrite(true);
     }
 
     private bool NeedsModel(TranslationPlan plan) =>
         plan.Term == null && !_cache.ContainsKey(plan.ModelText);
+
+    private bool NeedsLocal(TranslationPlan plan) => NeedsModel(plan) && _cloud?.Pending(plan.ModelText) != true;
+
+    // Вызывается под _gate. В случае ошибки тот же план забирает локальный движок.
+    private void CompleteCloud(string text, string answer)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (answer.Length > 0)
+        {
+            _cache[text] = answer;
+            _fromCloud.Add(text);
+        }
+        PreparePlans();
+        TrimCache();
+        Publish();
+    }
+
+    private void TrimCache()
+    {
+        if (_cache.Count <= 512) return;
+        var current = _plans.Select(p => p.ModelText).ToHashSet();
+        // Иначе очистка кеша снова запустит неудачную склейку на следующем кадре.
+        current.UnionWith(_sourceGroups.Where(g => g.Lines.Length > 1).Select(g => g.Text));
+        foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
+        {
+            _cache.Remove(key);
+            _fromCloud.Remove(key);
+        }
+    }
 
     private async Task TranslateAsync(CancellationToken token)
     {
@@ -203,7 +255,7 @@ internal sealed class ReadingSession : IDisposable
                         var ready = new List<string>(8);
                         foreach (var plan in _plans)
                         {
-                            if (!NeedsModel(plan)) continue;
+                            if (!NeedsLocal(plan)) continue;
                             int wait = _tail?.Remaining(plan.ModelText, now) ?? 0;
                             if (wait > 0) delay = wait;
                             else if (!ready.Contains(plan.ModelText)) ready.Add(plan.ModelText);
@@ -229,7 +281,7 @@ internal sealed class ReadingSession : IDisposable
                         bool relevant = false;
                         for (int i = 0; i < batch.Length; ++i)
                         {
-                            if (!_plans.Any(p => p.Term == null && p.ModelText == batch[i]))
+                            if (!_plans.Any(p => NeedsLocal(p) && p.ModelText == batch[i]))
                                 continue;
                             _cache[batch[i]] = CheckTranslation(batch[i], answers[i]);
                             relevant = true;
@@ -240,15 +292,7 @@ internal sealed class ReadingSession : IDisposable
                         if (_groups.Any(g => g.Lines.Length > 1 && batch.Contains(g.Text)))
                             PreparePlans();
 
-                        // Оставляем текущие надписи даже на густо заполненном экране.
-                        if (_cache.Count > 512)
-                        {
-                            var current = _plans.Select(p => p.ModelText).ToHashSet();
-                            // Иначе очистка кеша снова запустит неудачную склейку на следующем кадре.
-                            current.UnionWith(_sourceGroups.Where(g => g.Lines.Length > 1).Select(g => g.Text));
-                            foreach (string key in _cache.Keys.Where(k => !current.Contains(k)).ToArray())
-                                _cache.Remove(key);
-                        }
+                        TrimCache();
                         Publish();
                     }
                 }
@@ -286,7 +330,8 @@ internal sealed class ReadingSession : IDisposable
             var group = _groups[j];
             var plan = _plans[j];
             string translation = plan.Term ?? plan.Resolve(_cache.GetValueOrDefault(plan.ModelText, ""));
-            rows.Add(new Readout(group.Text, translation, plan.Term != null, group.Lines.Length, plan.Prompt != null));
+            rows.Add(new Readout(group.Text, translation, plan.Term != null, group.Lines.Length, plan.Prompt != null,
+                plan.Term == null && _fromCloud.Contains(plan.ModelText)));
             var parts = DialogueLayout.Split(translation, group.Lines);
             if (_joinDialogues && _enginePath != null)
                 nextPreview.Track(_preview, group, parts, NeedsModel(plan));
@@ -300,7 +345,7 @@ internal sealed class ReadingSession : IDisposable
         }
         _preview = nextPreview;
         _onResult(new Reading(_width, _height, lines.ToArray(), rows.ToArray(), pending,
-            (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds));
+            (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds, _cloud?.Notice, _padStamp));
     }
 
     private void Fail(string message)
@@ -314,6 +359,7 @@ internal sealed class ReadingSession : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        lock (_gate) _cloud?.CancelAll();
         // Ошибка создания источника может прийти до возврата из конструктора ScreenCapture.
         _capture?.Dispose();
         _stop.Cancel();

@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using LiveScreenTranslator.Cloud;
 
 namespace LiveScreenTranslator.Reader;
 
@@ -12,6 +13,10 @@ internal partial class ReaderWindow : Window
     private const int StopKey = 101;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(90) };
     private ReadingSession? _session;
+    private ChatGptAuth? _auth;
+    private ChatGptClient? _chat;
+    private string? _preferredModel;
+    private bool _hybrid;
     private ReaderOverlay? _overlay;
     private Source? _target;
     private Reading? _result;
@@ -45,7 +50,7 @@ internal partial class ReaderWindow : Window
         };
         Activated += (_, _) => { if (_session is null && !_opening) Reload(); };
         _timer.Tick += (_, _) => Paint();
-        Closing += (_, _) => { _closed = true; Stop(); };
+        Closing += (_, _) => { _closed = true; Stop(); _chat?.Dispose(); _auth?.Dispose(); };
     }
 
     private void Reload(Source? desired = null)
@@ -68,6 +73,8 @@ internal partial class ReaderWindow : Window
     private void UpdateControls()
     {
         bool running = _session != null;
+        CloudButton.IsEnabled = !running && !_opening && LocalModel.Available;
+        CloudButton.Opacity = CloudButton.IsEnabled ? 1 : .5;
         Quiet.IsEnabled = !running && !_opening;
         Refresh.IsEnabled = Sources.IsEnabled = TryPad.IsEnabled = !running && !_opening;
         Toggle.IsEnabled = !_opening && Sources.SelectedItem is Source;
@@ -92,7 +99,39 @@ internal partial class ReaderWindow : Window
             Start(source);
     }
 
-    private void Start(Source source)
+    private void CloudClick(object sender, RoutedEventArgs e) => OpenCloud();
+
+    internal void OpenCloud()
+    {
+        if (_session != null || _opening || !LocalModel.Available) return;
+        _opening = true;
+        UpdateControls();
+        try
+        {
+            _auth ??= new ChatGptAuth();
+            _chat ??= new ChatGptClient(_auth.AccessTokenAsync);
+            var source = Sources.SelectedItem as Source;
+            var dialog = new ChatGptWindow(_auth, _chat, source, _preferredModel) { Owner = this };
+            bool? accepted = dialog.ShowDialog();
+            _preferredModel = dialog.SelectedModel;
+            if (accepted == true && dialog.Approved is { } model &&
+                source is { IsMonitor: false } && ReferenceEquals(Sources.SelectedItem, source) && _auth.IsSignedIn)
+            {
+                Start(source, new CloudConsent(source, _chat, model.Id));
+            }
+        }
+        catch (Exception)
+        {
+            Status.Text = "Не удалось открыть настройки ChatGPT. Доступен перевод на ПК.";
+        }
+        finally
+        {
+            _opening = false;
+            UpdateControls();
+        }
+    }
+
+    private void Start(Source source, CloudConsent? cloud = null)
     {
         if (!source.IsAlive)
         {
@@ -113,7 +152,13 @@ internal partial class ReaderWindow : Window
                 }),
                 error => Dispatcher.BeginInvoke(() => { if (id == _generation) Stop(error); }),
                 quiet: Quiet.IsChecked == true, glossary: Glossary.IsChecked == true,
-                joinDialogues: Dialogues.IsChecked == true);
+                joinDialogues: Dialogues.IsChecked == true, cloud: cloud);
+            _hybrid = cloud != null;
+            if (_hybrid)
+            {
+                Mode.Text = "EN  →  RU    ·    ПК + ChatGPT";
+                Mode.ToolTip = cloud!.Model;
+            }
             _hotkey = RegisterHotKey(Desktop.Handle(this), StopKey, 0x4003, 'T');
             HotkeyText.Text = _hotkey ? "Ctrl + Alt + T   ·   Стоп" : "Остановка кнопкой";
             Status.Text = "Жду первый кадр…";
@@ -133,6 +178,12 @@ internal partial class ReaderWindow : Window
 
     private void ShowReading(Reading reading)
     {
+        if (reading.PadStamp != 0 && (_target == null || WritingPad.Stamp(_target) != reading.PadStamp))
+            return;
+        SizeControls.Visibility = reading.PadStamp == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PadSize.Visibility = reading.PadStamp != 0 ? Visibility.Visible : Visibility.Collapsed;
+        CloudNotice.Text = reading.CloudNotice ?? "";
+        CloudNotice.Visibility = reading.CloudNotice == null ? Visibility.Collapsed : Visibility.Visible;
         bool updateTable = _result == null || _result.Pending != reading.Pending ||
             !_result.Rows.SequenceEqual(reading.Rows);
         _result = reading;
@@ -142,7 +193,7 @@ internal partial class ReaderWindow : Window
             Rows.ItemsSource = reading.Rows.Select(line => new
             {
                 line.Original,
-                Badge = complete && line.Translation.Length == 0 ? "оригинал" :
+                Badge = line.FromCloud ? "ChatGPT" : complete && line.Translation.Length == 0 ? "оригинал" :
                     line.FromGlossary ? "словарь" : line.IsPrompt ? "подсказка" : line.LineCount > 1 ? "реплика" : "",
                 Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
             }).ToArray();
@@ -150,8 +201,18 @@ internal partial class ReaderWindow : Window
         Blank.Visibility = reading.Lines.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Hint.Text = "Пока нет английских строк";
         Detail.Text = "Попробуйте набрать фразу или увеличить размер текста в окне.";
+        if (reading.PadState is WritingState.Cyrillic or WritingState.Typing or WritingState.Empty)
+        {
+            Hint.Text = reading.PadState switch
+            {
+                WritingState.Cyrillic => "В тексте есть кириллица",
+                WritingState.Typing => "Жду окончания ввода…",
+                _ => "Введите фразу на английском"
+            };
+            Detail.Text = "Переводим с английского на русский. Пока вы печатаете, оригинал остаётся на месте.";
+        }
         int count = reading.Rows.Count(l => l.Translation.Length > 0);
-        Status.Text = reading.Pending ? "Перевожу на ПК…" :
+        Status.Text = reading.Pending ? (_hybrid ? "Перевожу…" : "Перевожу на ПК…") :
             !LocalModel.Available ? $"Распознано строк: {reading.Lines.Length}" :
             reading.Lines.Length == 0 ? "Захват включён" :
             $"Переведено {count} из {reading.Rows.Length}   ·   {reading.ElapsedMs} мс";
@@ -238,7 +299,8 @@ internal partial class ReaderWindow : Window
         }
         if (!_target.IsMonitor)
             AdviceForWindow(_target);
-        if (ShowOverlay.IsChecked != true || !_target.CanDisplay || _result is null)
+        if (ShowOverlay.IsChecked != true || !_target.CanDisplay || _result is null ||
+            _result.PadStamp != 0 && WritingPad.Stamp(_target) != _result.PadStamp)
         {
             _overlay?.Hide();
             return;
@@ -262,6 +324,12 @@ internal partial class ReaderWindow : Window
                     l.Bounds.X + l.Bounds.Width + area.X < box.Left ||
                     l.Bounds.Y + area.Y > box.Bottom || l.Bounds.Y + l.Bounds.Height + area.Y < box.Top);
         }
+        if (_result.PadStamp != 0)
+        {
+            // Единая левая граница редактора. Длина перевода не сдвигает начало строки.
+            int margin = Math.Max(1, WritingPad.HeaderPixels(_target) * 2 / 3);
+            lines = lines.Select(line => line with { ColumnRight = area.Width - margin });
+        }
         var visible = lines.ToArray();
         if (!visible.Any(l => l.Translation.Length > 0 || l.MaskOnly))
         {
@@ -272,7 +340,7 @@ internal partial class ReaderWindow : Window
         {
             _overlay ??= new ReaderOverlay();
             _overlay.Present(area, visible, _target.IsMonitor ? foreground : _target.Handle,
-                AutoSize.IsChecked == true ? 0 : _textSize);
+                _result.PadStamp != 0 ? WritingPad.TextSize : AutoSize.IsChecked == true ? 0 : _textSize);
         }
         catch (Exception)
         {
@@ -299,6 +367,15 @@ internal partial class ReaderWindow : Window
         _exclusive = false;
         _nextAdviceCheck = 0;
         Advice.Visibility = Visibility.Collapsed;
+        CloudNotice.Visibility = Visibility.Collapsed;
+        SizeControls.Visibility = Visibility.Visible;
+        PadSize.Visibility = Visibility.Collapsed;
+        if (_hybrid)
+        {
+            Mode.Text = "EN  →  RU    ·    На этом ПК";
+            Mode.ToolTip = null;
+            _hybrid = false;
+        }
         if (_target is { IsMonitor: true })
             Desktop.SetWindowDisplayAffinity(Desktop.Handle(this), 0);
         _target = null;

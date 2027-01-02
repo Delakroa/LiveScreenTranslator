@@ -1,0 +1,125 @@
+using LiveScreenTranslator.Cloud;
+
+namespace LiveScreenTranslator.Reader;
+
+// Одно нажатие «Разрешить» действует только для выбранного объекта Source и одного сеанса.
+internal sealed record CloudConsent(Source Window, ICloudTranslator Translator, string Model)
+{
+    internal bool Allows(Source source) => ReferenceEquals(Window, source) &&
+        !source.IsMonitor && source.IsAlive && !string.IsNullOrWhiteSpace(Model);
+}
+
+// Изменение планов, приём ответа и остановка сериализуются с публикацией кадра.
+// Запрос не занимает поток локального переводчика и не получает доступ к пикселям.
+internal sealed class DialogueCloud(Source source, CloudConsent consent, object gate,
+    Action<string, string> completed, Func<long>? clock = null)
+{
+    private long Now => clock?.Invoke() ?? Environment.TickCount64;
+    private readonly Dictionary<string, CancellationTokenSource> _active = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _local = new(StringComparer.Ordinal);
+    private long _retryAfter;
+    internal string? Notice { get; private set; }
+
+    internal static bool IsDialogue(TranslationPlan plan)
+    {
+        if (plan.Prompt != null || plan.Term != null) return false;
+        string text = plan.Original.Trim().TrimEnd('"', '”', '’', '\'');
+        if (text.Length is < 6 or > 1200 || text[^1] is not ('.' or '!' or '?' or '…') ||
+            text.AsSpan().IndexOfAny("[]{}|%@") >= 0 || text.Contains("://") ||
+            !text.Any(char.IsAsciiLetterLower) || text.Count(char.IsAsciiLetter) < 5)
+            return false;
+        string first = text.Split(' ', 2)[0].ToLowerInvariant();
+        return first.Length < text.Length && first is not ("press" or "hold" or "tap" or "click" or "release");
+    }
+
+    internal bool Pending(string text) => _active.ContainsKey(text);
+
+    internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0)
+    {
+        var visible = missing.Where(IsDialogue).Select(p => p.ModelText).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _active.Keys.Where(k => !visible.Contains(k)).ToArray())
+            Cancel(key);
+        _local.IntersectWith(visible);
+        foreach (var text in visible)
+        {
+            if (_active.ContainsKey(text) || _local.Contains(text)) continue;
+            // При перегрузке не накапливаем очередь и не перезаписываем уже выбранный перевод на ПК.
+            if (_active.Count >= 2 || Now < _retryAfter || !consent.Allows(source))
+            {
+                _local.Add(text);
+                continue;
+            }
+            var stop = new CancellationTokenSource();
+            _active.Add(text, stop);
+            _ = Task.Run(() => TranslateAsync(text, stop, padStamp));
+        }
+    }
+
+    private async Task TranslateAsync(string text, CancellationTokenSource stop, long padStamp)
+    {
+        string answer = "";
+        CloudFailure? failure = null;
+        try
+        {
+            // Отсекаем меняющиеся кадры, даже если OCR уже увидел точку.
+            await Task.Delay(140, stop.Token);
+            stop.CancelAfter(TimeSpan.FromSeconds(3));
+            if (consent.Allows(source) && WritingPad.Stamp(source) == padStamp)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token).WaitAsync(stop.Token);
+                answer = ReadingSession.CheckTranslation(text, result);
+            }
+            if (answer.Length == 0) failure = CloudFailure.Invalid;
+        }
+        catch (CloudException ex) { failure = ex.Kind; }
+        catch (Exception) { failure = CloudFailure.Offline; }
+
+        lock (gate)
+        {
+            using (stop)
+            {
+                if (!_active.TryGetValue(text, out var current) || current != stop) return;
+                _active.Remove(text);
+                if (WritingPad.Stamp(source) != padStamp) return;
+                if (stop.IsCancellationRequested || !consent.Allows(source))
+                    failure = CloudFailure.Offline;
+
+                if (failure != null)
+                {
+                    _local.Add(text);
+                    if (failure is CloudFailure.Quota or CloudFailure.Region or CloudFailure.SignIn)
+                    {
+                        _retryAfter = long.MaxValue;
+                        CancelAll();
+                    }
+                    else if (failure != CloudFailure.Invalid)
+                        _retryAfter = Now + 15_000;
+                    Notice = failure switch
+                    {
+                        CloudFailure.Quota => "Лимит ChatGPT исчерпан. Перевод на ПК до нового запуска перевода.",
+                        CloudFailure.Region => "ChatGPT отказал в доступе. Проверьте доступность модели и регион.",
+                        CloudFailure.SignIn => "Нужен повторный вход в ChatGPT. Пока переводим на ПК.",
+                        CloudFailure.Invalid => "Ответ не прошёл проверку. Для этой реплики используем перевод на ПК.",
+                        _ => "ChatGPT не ответил вовремя. Перевод на ПК, повтор для новых реплик через 15 с."
+                    };
+                }
+                else if (Now >= _retryAfter)
+                    Notice = null;
+                completed(text, failure == null ? answer : "");
+            }
+        }
+    }
+
+    private void Cancel(string text)
+    {
+        if (_active.Remove(text, out var source))
+            _ = source.CancelAsync();
+    }
+
+    internal void CancelAll()
+    {
+        foreach (var key in _active.Keys.ToArray()) Cancel(key);
+        _local.Clear();
+    }
+}

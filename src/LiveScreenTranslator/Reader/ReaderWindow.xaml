@@ -1,7 +1,7 @@
 <Window x:Class="LiveScreenTranslator.Reader.ReaderWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LiveScreenTranslator 0.2.6" Width="810" Height="660" MinWidth="720" MinHeight="550"
+        Title="LiveScreenTranslator 0.3.0" Width="840" Height="690" MinWidth="750" MinHeight="570"
         WindowStyle="None" Background="#10161D" Foreground="#EFF4F7" FontFamily="Segoe UI"
         FontSize="14" WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
@@ -25,7 +25,7 @@
                 <Path Stroke="#7EE4CA" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeEndLineCap="Round"
                       Data="M0,8 V1 H8 M16,1 H23 V8 M23,16 V23 H16 M8,23 H0 V16 M7,7 V17 H13 M11,7 H19 M15,7 V15"/>
                 <TextBlock Margin="12,0,10,0" FontSize="17" FontWeight="SemiBold" Text="LiveScreenTranslator"/>
-                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.2.6"/>
+                <TextBlock VerticalAlignment="Center" Foreground="#9CABBA" Text="0.3.0"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
                 <Button Style="{StaticResource ChromeKey}" Content="&#xE921;" ToolTip="Свернуть" Click="MinimizeClick"/>
@@ -36,6 +36,8 @@
         <Border Grid.Row="1" Background="#161F29" BorderBrush="#293441" BorderThickness="0,1" Padding="22,16">
             <StackPanel>
                 <DockPanel Margin="0,0,0,11">
+                    <Button DockPanel.Dock="Right" x:Name="CloudButton" Content="ChatGPT…" Padding="12,4" Margin="12,0,0,0"
+                            Foreground="#A1EBD9" Click="CloudClick" ToolTip="Вход, проверка и разрешение для одного окна"/>
                     <TextBlock x:Name="Mode" DockPanel.Dock="Right" Foreground="#86E3CC" VerticalAlignment="Center"
                                Text="EN  →  RU    ·    На этом ПК"/>
                     <TextBlock Text="Источник изображения" FontSize="16" FontWeight="SemiBold"/>
@@ -119,14 +121,18 @@
                               Foreground="#D7E1EC" VerticalAlignment="Center" VerticalContentAlignment="Center"
                               ToolTipService.ShowOnDisabled="True"
                               ToolTip="До 2 кадров в секунду и один поток модели. Для смены режима остановите перевод."/>
-                    <TextBlock Text="Размер текста" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button Content="−" Width="32" Padding="0,3" Click="SmallerClick" ToolTip="Уменьшить шрифт"/>
-                    <TextBlock x:Name="SizeLabel" Width="44" TextAlignment="Center" Foreground="#9BEDD9"
-                               FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <Button Content="+" Width="32" Padding="0,3" Click="LargerClick" ToolTip="Увеличить шрифт"/>
-                    <CheckBox x:Name="AutoSize" IsChecked="True" Content="  По оригиналу" Foreground="#D7E1EC" Margin="18,0,0,0"
-                              VerticalAlignment="Center" VerticalContentAlignment="Center" Click="AutoSizeClick"
-                              ToolTip="Подбирать высоту русских букв по английским и сохранять её при движении надписи."/>
+                    <TextBlock x:Name="PadSize" Visibility="Collapsed" Foreground="#A1EBD9" VerticalAlignment="Center"
+                               Text="Проверка фразы  ·  Размер как в поле ввода"/>
+                    <StackPanel x:Name="SizeControls" Orientation="Horizontal">
+                        <TextBlock Text="Размер текста" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Button Content="−" Width="32" Padding="0,3" Click="SmallerClick" ToolTip="Уменьшить шрифт"/>
+                        <TextBlock x:Name="SizeLabel" Width="44" TextAlignment="Center" Foreground="#9BEDD9"
+                                   FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button Content="+" Width="32" Padding="0,3" Click="LargerClick" ToolTip="Увеличить шрифт"/>
+                        <CheckBox x:Name="AutoSize" IsChecked="True" Content="  По оригиналу" Foreground="#D7E1EC" Margin="18,0,0,0"
+                                  VerticalAlignment="Center" VerticalContentAlignment="Center" Click="AutoSizeClick"
+                                  ToolTip="Подбирать высоту русских букв по английским и сохранять её при движении надписи."/>
+                    </StackPanel>
                 </DockPanel>
                 <Border x:Name="Advice" Visibility="Collapsed" CornerRadius="7" Margin="0,12,0,0"
                         Padding="12,9" Background="#213342">
@@ -137,6 +143,7 @@
                         <TextBlock x:Name="AdviceText" TextWrapping="Wrap" Foreground="#D7E6F3" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
+                <TextBlock x:Name="CloudNotice" Visibility="Collapsed" Margin="0,10,0,0" TextWrapping="Wrap" Foreground="#F6D397"/>
             </StackPanel>
         </Border>
         <UniformGrid Grid.Row="2" Columns="2" Margin="24,19,24,10">
