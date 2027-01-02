@@ -61,6 +61,34 @@ internal static class ParagraphChecks
         Check(tracker.Track([page[2], marker], true)[1].Text == marker.Text, "no invented punctuation");
         var button = Row("before the guards arrived [V]", 3, 455);
         Check(tracker.Track([page[2], button], false)[1].Text == button.Text, "button is not a continuation marker");
+        foreach (var ending in new[] { "home.", "Go!", "here?”", "why!?”", "the old tower." })
+        {
+            var shortLine = Row(ending, 3, 712);
+            var before = tracker.Track([page[2], shortLine], true);
+            var after = tracker.Track([page[2], Row(ending + " V", 3, 756)], false);
+            Check(before.SequenceEqual(after), "short marker cannot resize the column");
+            Check(tracker.Track([page[2], Row(ending + " V", 3, 756)], true)[1].Text == ending,
+                "first frame already contains the marker");
+        }
+        foreach (string value in new[] { "Chapter V", "Press V", "key: V", "End. [V]", "level 5. V" })
+            Check(tracker.Track([page[2], Row(value, 3, 300)], true)[1].Text == value, "retain a real V");
+        DialogueTail? Tail(string value, DialogueTail? old, long now, bool quiet = true)
+        {
+            var lines = tracker.Track([page[2], Row(value, 3, 320)], true);
+            return DialogueTail.Observe(DialogueGrouping.Group(lines), old, now, quiet);
+        }
+        var typed = Tail("before the", null, 1000)!;
+        Check(typed.Remaining(typed.Text, 1000) == 620 && typed.Remaining("Other text", 1000) == 0,
+            "wait only for the unfinished last group");
+        var more = Tail("before the rain", typed, 1510)!;
+        Check(more.Until == 2130 && Tail("before the rain", more, 1800) == more &&
+            more.Remaining(more.Text, 2130) == 0, "pause ends even on a static page");
+        Check(Tail("before the rain", null, 1000, false)?.Until == 1280, "normal speed");
+        foreach (var final in new[] { "before the rain.", "before the rain?”", "before the rain!", "before 3" })
+            Check(Tail(final, more, 1600) == null, "immediate final sentence or number");
+        Check(DialogueTail.Observe(DialogueGrouping.Group([page[0]]), typed, 1700, true) == null,
+            "standalone caption is immediate");
+        Check(DialogueTail.Observe([], typed, 1700, true) == null, "empty frame cancels wait");
         Console.WriteLine($"PASS: {checks} paragraph checks");
     }
 }

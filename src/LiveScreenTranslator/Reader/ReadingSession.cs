@@ -12,6 +12,7 @@ internal sealed class ReadingSession : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly ScreenCapture _capture;
     private readonly Source _source;
+    private readonly CharacterNames _names;
     private readonly Action<Reading> _onResult;
     private readonly Action<string> _onError;
     private readonly Channel<CapturedFrame> _frames = Channel.CreateBounded<CapturedFrame>(
@@ -26,6 +27,7 @@ internal sealed class ReadingSession : IDisposable
     private TextBlockGroup[] _groups = [];
     private TranslationPlan[] _plans = [];
     private DialoguePreview _preview = new();
+    private DialogueTail? _tail;
     private IReadOnlyList<OcrLine> _lines = [];
     private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
@@ -36,6 +38,7 @@ internal sealed class ReadingSession : IDisposable
         bool quiet = false, bool glossary = false, bool joinDialogues = true)
     {
         _source = target;
+        _names = enginePath == null ? CharacterNames.Empty : CharacterNames.Load(target);
         _enginePath = enginePath;
         _quiet = quiet;
         _glossary = glossary && enginePath != null;
@@ -110,7 +113,11 @@ internal sealed class ReadingSession : IDisposable
                 }
                 lock (_gate)
                 {
-                    if (!sameSize) _preview = new();
+                    if (!sameSize)
+                    {
+                        _preview = new();
+                        _tail = null;
+                    }
                     if (!unchanged) _lines = lines;
                     _backgrounds = backgrounds;
                     _width = frame.Width;
@@ -139,6 +146,7 @@ internal sealed class ReadingSession : IDisposable
         {
             if (_enginePath == null || Volatile.Read(ref _disposed) != 0)
                 return;
+            if (_glossary != glossary) _cache.Clear();
             _glossary = glossary;
             _joinDialogues = joinDialogues;
             _preview = new();
@@ -153,6 +161,9 @@ internal sealed class ReadingSession : IDisposable
     {
         _sourceGroups = _joinDialogues ? DialogueGrouping.Group(_lines) :
             _lines.Select(l => new TextBlockGroup(l.Text, [l])).ToArray();
+        _tail = _joinDialogues
+            ? DialogueTail.Observe(_sourceGroups, _tail, Environment.TickCount64, _quiet)
+            : null;
         PreparePlans();
         if (_enginePath != null && _plans.Any(NeedsModel))
             _changes.Writer.TryWrite(true);
@@ -183,15 +194,37 @@ internal sealed class ReadingSession : IDisposable
                 while (!token.IsCancellationRequested)
                 {
                     string[] batch;
+                    bool useGlossary;
+                    int delay = 0;
                     lock (_gate)
                     {
-                        batch = _plans.Where(NeedsModel).Select(p => p.ModelText).Distinct().Take(8).ToArray();
+                        useGlossary = _glossary;
+                        long now = Environment.TickCount64;
+                        var ready = new List<string>(8);
+                        foreach (var plan in _plans)
+                        {
+                            if (!NeedsModel(plan)) continue;
+                            int wait = _tail?.Remaining(plan.ModelText, now) ?? 0;
+                            if (wait > 0) delay = wait;
+                            else if (!ready.Contains(plan.ModelText)) ready.Add(plan.ModelText);
+                            if (ready.Count == 8) break;
+                        }
+                        batch = ready.ToArray();
+                    }
+                    // При поступлении следующего кадра готовая фраза не должна
+                    // ждать окончания паузы для уже исчезнувшего фрагмента.
+                    if (batch.Length == 0 && delay > 0)
+                    {
+                        await Task.Delay(Math.Min(delay, 50), token);
+                        continue;
                     }
                     if (batch.Length == 0)
                         break;
-                    string[] answers = await DialogueSentences.TranslateAsync(model, batch, token);
+                    string[] answers = await DialogueSentences.TranslateAsync(model, batch, token,
+                        useGlossary ? _names : null);
                     lock (_gate)
                     {
+                        if (_glossary != useGlossary) continue;
                         // Пока модель работала, состав реплик или режим перевода мог измениться.
                         bool relevant = false;
                         for (int i = 0; i < batch.Length; ++i)
