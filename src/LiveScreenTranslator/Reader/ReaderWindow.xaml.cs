@@ -249,7 +249,8 @@ internal partial class ReaderWindow : Window
             _overlay?.Hide();
             return;
         }
-        var lines = _result.Lines.Where(l => l.Translation.Length > 0 || l.MaskOnly);
+        // Пока соседняя строка переводится, её место уже занято оригиналом.
+        var lines = _result.Lines.AsEnumerable();
         nint foreground = Source.GetForegroundWindow();
         if (_target.IsMonitor && WindowState != WindowState.Minimized)
         {
@@ -262,7 +263,7 @@ internal partial class ReaderWindow : Window
                     l.Bounds.Y + area.Y > box.Bottom || l.Bounds.Y + l.Bounds.Height + area.Y < box.Top);
         }
         var visible = lines.ToArray();
-        if (visible.Length == 0)
+        if (!visible.Any(l => l.Translation.Length > 0 || l.MaskOnly))
         {
             _overlay?.Hide();
             return;

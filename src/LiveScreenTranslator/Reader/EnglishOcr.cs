@@ -10,7 +10,7 @@ using Windows.Media.Ocr;
 
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record OcrLine(string Text, Int32Rect Bounds, int InkHeight = 0);
+internal sealed record OcrLine(string Text, Int32Rect Bounds, int InkHeight = 0, int ColumnRight = 0);
 
 internal sealed class EnglishOcr
 {
@@ -139,11 +139,14 @@ internal sealed class EnglishOcr
         // Увеличиваем мелкий текст в небольших окнах, не раздувая кадры целого монитора.
         double limit = (double)OcrEngine.MaxImageDimension / Math.Max(width, height);
         double scale = Math.Min(limit, width <= 1280 && height <= 800 ? 2 : 1);
-        if (scale == 1 && quiet)
-            return Grayscale(bgra, width, height);
         if (scale == 1)
+        {
+            bool lightText = HasLightParagraph(bgra, width, height);
+            if (quiet || lightText)
+                return Grayscale(bgra, width, height, lightText);
             return SoftwareBitmap.CreateCopyFromBuffer(bgra.AsBuffer(0, width * height * 4),
                 BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Ignore);
+        }
 
         var source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
         var scaled = new TransformedBitmap(source, new ScaleTransform(scale, scale));
@@ -162,7 +165,40 @@ internal sealed class EnglishOcr
         }
     }
 
-    private static SoftwareBitmap Grayscale(byte[] pixels, int width, int height)
+    // На тёмных страницах цветная анимация под текстом может скрыть от OCR
+    // целые строки. Ищем несколько полос из светлых штрихов с тёмными зазорами.
+    internal static bool HasLightParagraph(byte[] pixels, int width, int height)
+    {
+        int step = Math.Clamp(width / 480, 2, 6);
+        int samples = width / step;
+        int bands = 0, streak = 0, gap = 0, brightRows = 0;
+        int minimum = Math.Max(3, height / (140 * step));
+        for (int y = height / 24; y < height - height / 24; y += step)
+        {
+            int bright = 0, edges = 0, dark = 0;
+            bool last = false;
+            for (int x = 0; x < width; x += step)
+            {
+                int p = (y * width + x) * 4;
+                bool white = pixels[p] > 170 && pixels[p + 1] > 170 && pixels[p + 2] > 170;
+                if (white) bright++;
+                if (!last && white) edges++;
+                if (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2] < 4 * 100) dark++;
+                last = white;
+            }
+            if (bright > samples / 4 && ++brightRows >= minimum) return false;
+            if (edges >= 8 && bright >= samples / 50 && bright < samples / 5 && dark > samples * .6)
+            {
+                if (gap >= 2) streak = 0;
+                gap = 0;
+                if (++streak == minimum) bands++;
+            }
+            else gap++;
+        }
+        return bands >= 3;
+    }
+
+    private static SoftwareBitmap Grayscale(byte[] pixels, int width, int height, bool lightText)
     {
         int size = checked(width * height);
         var buffer = ArrayPool<byte>.Shared.Rent(size);
@@ -171,7 +207,11 @@ internal sealed class EnglishOcr
             for (int j = 0; j < size; j++)
             {
                 int i = j * 4;
-                buffer[j] = (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
+                // У светлых букв яркие все три канала. Отсеиваем насыщенные цвета
+                // и оставляем плавные края букв. Исходный кадр для подложки не меняем.
+                buffer[j] = lightText
+                    ? (byte)Math.Clamp(128 + 4 * (Math.Min(pixels[i], Math.Min(pixels[i + 1], pixels[i + 2])) - 148), 0, 255)
+                    : (byte)((pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2);
             }
             return SoftwareBitmap.CreateCopyFromBuffer(buffer.AsBuffer(0, size),
                 BitmapPixelFormat.Gray8, width, height, BitmapAlphaMode.Ignore);

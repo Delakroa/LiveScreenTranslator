@@ -56,9 +56,12 @@ internal static class DialogueGrouping
         var a = first.Bounds;
         var b = next.Bounds;
         int height = Math.Min(Height(first), Height(next));
+        bool paragraph = first.ColumnRight > 0 && first.ColumnRight == next.ColumnRight;
         double gap = Top(next) - Top(previous) - Height(previous);
+        if (paragraph)
+            gap = b.Y - previous.Bounds.Y - Height(previous);
         if (height <= 0 || Math.Max(Height(first), Height(next)) > height * 1.45 ||
-            gap < -height * .15 || gap > height * 1.1 || b.Width > a.Width * 1.5)
+            gap < -height * .15 || gap > height * (paragraph ? 1.45 : 1.1) || b.Width > a.Width * 1.5)
             return false;
 
         // Диалоги часто выровнены слева, субтитры — по центру.
@@ -69,7 +72,7 @@ internal static class DialogueGrouping
         string head = previous.Text.TrimEnd();
         string tail = next.Text.Trim();
         if (head.Length == 0 || !char.IsAsciiLetterOrDigit(head[^1]) && head[^1] != ',' ||
-            tail.Length == 0 || IsLabel(tail))
+            tail.Length == 0 || IsLabel(paragraph && tail.Length >= 16 ? tail.TrimEnd(':') : tail))
             return false;
 
         // Заглавная буква обычно отмечает начало следующей фразы. Исключение — местоимение I.
