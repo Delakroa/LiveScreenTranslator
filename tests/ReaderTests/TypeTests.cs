@@ -52,6 +52,7 @@ internal static class TypeTests
         }
         Console.WriteLine("OK visible letter height and stability");
         VerifyParagraph(surface);
+        DialogueBoundsChecks.Verify();
         foreach (var (width, height) in new[] { (1600, 900), (1280, 720), (1280, 800) })
             await VerifyLightParagraphAsync(ocr, width, height);
         await VerifyIncrementalAsync();
