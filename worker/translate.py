@@ -19,7 +19,8 @@ def main():
     source = sentencepiece.SentencePieceProcessor(model_file="model/source.spm")
     target = sentencepiece.SentencePieceProcessor(model_file="model/target.spm")
     model = ctranslate2.Translator(
-        "model", device="cpu", compute_type="int8", inter_threads=1, intra_threads=4
+        "model", device="cpu", compute_type="int8", inter_threads=1,
+        intra_threads=1 if "--quiet" in sys.argv else 4,
     )
     print("READY", flush=True)
 

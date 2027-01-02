@@ -25,17 +25,21 @@ internal sealed class ReadingSession : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly string? _enginePath;
+    private readonly bool _quiet;
     private IReadOnlyList<OcrLine> _lines = [];
+    private CaptionBackdrop[] _backgrounds = [];
     private int _width, _height;
     private long _timestamp;
     private int _disposed;
 
-    internal ReadingSession(Source target, string? enginePath, Action<Reading> onResult, Action<string> onError)
+    internal ReadingSession(Source target, string? enginePath, Action<Reading> onResult, Action<string> onError,
+        bool quiet = false)
     {
         _enginePath = enginePath;
+        _quiet = quiet;
         _onResult = onResult;
         _onError = onError;
-        _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail, intervalMs: 200);
+        _capture = new ScreenCapture(target.Handle, target.IsMonitor, Enqueue, Fail, intervalMs: quiet ? 500 : 200);
         _ = Task.Run(RunAsync);
     }
 
@@ -63,27 +67,53 @@ internal sealed class ReadingSession : IDisposable
         }
     }
 
+    internal static bool IsSameFrame(byte[] last, byte[] next, int width, int height)
+    {
+        int size = checked(width * height * 4);
+        return last.AsSpan(0, size).SequenceEqual(next.AsSpan(0, size));
+    }
+
     private async Task ObserveAsync(CancellationToken token)
     {
+        Frame? previous = null;
         try
         {
             var ocr = new EnglishOcr();
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
             {
-                using (frame)
+                // Один кадр остаётся в памяти до следующего сравнения, включая паузы на статичном экране.
+                var last = previous;
+                previous = frame;
+                using (last)
                 {
-                    var lines = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token);
-                    lock (_gate)
-                    {
-                        if (_width == frame.Width && _height == frame.Height && _lines.SequenceEqual(lines))
-                            continue;
-                        _lines = lines;
-                        _width = frame.Width;
-                        _height = frame.Height;
-                        _timestamp = frame.Timestamp;
-                        Publish();
+                    if (last != null && last.Width == frame.Width && last.Height == frame.Height &&
+                        IsSameFrame(last.Bytes, frame.Bytes, frame.Width, frame.Height))
+                        continue;
+                }
+                var raw = await ocr.ReadAsync(frame.Bytes, frame.Width, frame.Height, token);
+                bool sameSize = _width == frame.Width && _height == frame.Height;
+                var lines = sameSize ? LineStabilizer.Stabilize(_lines, raw) : raw;
+                var backgrounds = lines.Select(line =>
+                    CaptionBackdrop.Sample(frame.Bytes, frame.Width, frame.Height, line.Bounds)).ToArray();
+                bool unchanged = sameSize && _lines.SequenceEqual(lines);
+                if (unchanged)
+                {
+                    for (int i = 0; i < backgrounds.Length; ++i)
+                        if (_backgrounds[i].SimilarTo(backgrounds[i]))
+                            backgrounds[i] = _backgrounds[i];
+                    if (_backgrounds.SequenceEqual(backgrounds))
+                        continue;
+                }
+                lock (_gate)
+                {
+                    _lines = lines;
+                    _backgrounds = backgrounds;
+                    _width = frame.Width;
+                    _height = frame.Height;
+                    _timestamp = frame.Timestamp;
+                    Publish();
+                    if (!unchanged)
                         _changes.Writer.TryWrite(true);
-                    }
                 }
             }
         }
@@ -95,6 +125,7 @@ internal sealed class ReadingSession : IDisposable
         {
             Fail("Windows не смогла распознать текст. Проверьте компонент OCR для английского языка.");
         }
+        finally { previous?.Dispose(); }
     }
 
     private async Task TranslateAsync(CancellationToken token)
@@ -103,7 +134,7 @@ internal sealed class ReadingSession : IDisposable
             return;
         try
         {
-            using var model = new LocalModel(_enginePath);
+            using var model = new LocalModel(_enginePath, _quiet);
             await model.WaitAsync(token);
             await foreach (var change in _changes.Reader.ReadAllAsync(token))
             {
@@ -160,8 +191,8 @@ internal sealed class ReadingSession : IDisposable
         if (_stop.IsCancellationRequested)
             return;
         bool pending = _enginePath != null && _lines.Any(l => !_cache.ContainsKey(l.Text));
-        var lines = _lines.Select(l =>
-            new TranslatedLine(l.Text, _cache.GetValueOrDefault(l.Text, ""), l.Bounds)).ToArray();
+        var lines = _lines.Select((l, i) =>
+            new TranslatedLine(l.Text, _cache.GetValueOrDefault(l.Text, ""), l.Bounds, _backgrounds[i])).ToArray();
         _onResult(new Reading(_width, _height, lines, pending, (long)Stopwatch.GetElapsedTime(_timestamp).TotalMilliseconds));
     }
 

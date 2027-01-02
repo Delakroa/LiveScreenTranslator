@@ -14,7 +14,7 @@ internal sealed class LocalModel : IDisposable
     internal static bool Available => File.Exists(Path.Combine(Location, "python.exe")) &&
         File.Exists(Path.Combine(Location, "model", "model.bin"));
 
-    internal LocalModel(string location)
+    internal LocalModel(string location, bool quiet = false)
     {
         var info = new ProcessStartInfo(Path.Combine(location, "python.exe"))
         {
@@ -28,6 +28,12 @@ internal sealed class LocalModel : IDisposable
             CreateNoWindow = true,
             ArgumentList = { "-I", "-B", "-u", "translate.py" }
         };
+        if (quiet)
+        {
+            info.ArgumentList.Add("--quiet");
+            info.Environment["OMP_NUM_THREADS"] = "1";
+            info.Environment["OPENBLAS_NUM_THREADS"] = "1";
+        }
         _worker = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить локальную модель.");
         _worker.BeginErrorReadLine();
         _ready = _worker.StandardOutput.ReadLineAsync();
