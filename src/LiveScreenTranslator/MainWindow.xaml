@@ -1,0 +1,150 @@
+<Window x:Class="LiveScreenTranslator.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:scene="clr-namespace:LiveScreenTranslator.Scene"
+        Title="LiveScreenTranslator" Width="1100" Height="754" MinWidth="780" MinHeight="560"
+        WindowStyle="None" Background="#10161D" Foreground="#EFF4F7" FontFamily="Segoe UI"
+        FontSize="14" WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="52" GlassFrameThickness="0" CornerRadius="0"
+                      ResizeBorderThickness="6" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="#E2E9F0"/>
+            <Setter Property="Background" Value="#202B37"/>
+            <Setter Property="BorderBrush" Value="#334150"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="15,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box" CornerRadius="7" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#9AEBD7"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Opacity" Value=".72"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#FAD293"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ChromeKey" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Width" Value="37"/>
+            <Setter Property="Padding" Value="0"/>
+        </Style>
+        <Style x:Key="KeyCap" TargetType="Border">
+            <Setter Property="BorderBrush" Value="#465460"/>
+            <Setter Property="Background" Value="#1C2530"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="BorderThickness" Value="1,1,1,2"/>
+            <Setter Property="Padding" Value="7,2"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+        </Style>
+    </Window.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid x:Name="TitleBar" Height="52" Margin="21,0,10,0">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path Stroke="#7EE4CA" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeEndLineCap="Round"
+                      Data="M0,8 V1 H8 M16,1 H23 V8 M23,16 V23 H16 M8,23 H0 V16 M7,7 V17 H13 M11,7 H19 M15,7 V15"/>
+                <TextBlock Margin="12,0,10,0" FontSize="17" FontWeight="SemiBold" Text="LiveScreenTranslator"/>
+                <TextBlock VerticalAlignment="Center" Foreground="#99AAB8" Text="0.1.0   /   Прототип"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button Style="{StaticResource ChromeKey}" Content="&#xE921;" ToolTip="Свернуть" Click="MinimizeClick"/>
+                <Button Style="{StaticResource ChromeKey}" Content="&#xE922;" ToolTip="Изменить размер окна" Click="MaximizeClick"/>
+                <Button Style="{StaticResource ChromeKey}" Content="&#xE8BB;" ToolTip="Закрыть" Click="CloseClick"/>
+            </StackPanel>
+        </Grid>
+        <Border x:Name="Tools" Grid.Row="1" Background="#161F29" BorderBrush="#293441" BorderThickness="0,1" Padding="20,12">
+            <DockPanel LastChildFill="False">
+                <Button x:Name="Toggle" DockPanel.Dock="Right" Background="#86E3CC" Foreground="#10261F"
+                        FontWeight="SemiBold" Width="148" Click="ToggleClick" Content="Начать перевод"/>
+                <TextBlock Text="Источник" VerticalAlignment="Center" Foreground="#B4C3D0" Margin="0,0,14,0"/>
+                <Button x:Name="WindowButton" Content="Окно сцены" Click="WindowClick" Margin="0,0,5,0"/>
+                <Button x:Name="MonitorButton" Content="Монитор" Click="MonitorClick"
+                        ToolTip="Выбрать монитор с этой сценой. Обработка остаётся на ПК."/>
+                <TextBlock VerticalAlignment="Center" Foreground="#475463" Text="│" Margin="15,0"/>
+                <TextBlock VerticalAlignment="Center" Text="EN" FontWeight="SemiBold"/>
+                <TextBlock VerticalAlignment="Center" Text="→" Margin="9,0" Foreground="#86E3CC"/>
+                <TextBlock VerticalAlignment="Center" Text="RU" FontWeight="SemiBold"/>
+            </DockPanel>
+        </Border>
+        <Grid x:Name="Stage" Grid.Row="2" ClipToBounds="True">
+            <scene:RoomArt x:Name="Art" IsHitTestVisible="False"/>
+            <Border VerticalAlignment="Top" HorizontalAlignment="Left" Margin="24" CornerRadius="8"
+                    Background="#12212B" BorderBrush="#B09662" BorderThickness="1" Padding="7,3,3,3">
+                <StackPanel Orientation="Horizontal">
+                    <Path Margin="10,0,4,0" VerticalAlignment="Center" Stroke="#F3CE84" StrokeThickness="1.5"
+                          Fill="#54472D" Data="M9,0 L18,10 L9,20 L0,10 Z M9,6 L12,10 L9,14 L6,10 Z" />
+                    <Grid>
+                        <Image x:Name="GoalSlot" Width="180" Height="44" Stretch="Fill"/>
+                        <Rectangle x:Name="ControlMark" Width="4" Height="8" Fill="#F3D297"
+                                   HorizontalAlignment="Right" Margin="0,0,4,0"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+            <Button x:Name="Prompt" Background="#12212B" BorderBrush="#B09662" BorderThickness="1"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,32"
+                    Padding="14,5,5,5" Click="ActionClick" Focusable="False">
+                <StackPanel Orientation="Horizontal">
+                    <Border Background="#F3D297" CornerRadius="5" Width="32" Height="30">
+                        <TextBlock Text="E" Foreground="#14202A" FontWeight="Bold" FontSize="16"
+                                   VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                    </Border>
+                    <Image x:Name="ActionSlot" Width="180" Height="44" Stretch="Fill"/>
+                </StackPanel>
+            </Button>
+            <Button x:Name="ExitFull" Content="Выйти  ·  F11" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True"
+                    VerticalAlignment="Top" Margin="24" Visibility="Collapsed" Click="FullClick"/>
+            <Border x:Name="Notice" Background="#E81A2330" CornerRadius="7" HorizontalAlignment="Center"
+                    VerticalAlignment="Top" Margin="22,94,22,0" Padding="16,9" Visibility="Collapsed">
+                <TextBlock x:Name="NoticeText" Foreground="#F6CF90" TextWrapping="Wrap" TextAlignment="Center"/>
+            </Border>
+        </Grid>
+        <Border x:Name="Footer" Grid.Row="3" Padding="20,12" BorderBrush="#283440" BorderThickness="0,1,0,0">
+            <DockPanel LastChildFill="False">
+                <Button DockPanel.Dock="Right" Background="Transparent" BorderBrush="Transparent" Padding="6,4"
+                        Click="FullClick" ToolTip="Полный экран без рамок">
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource KeyCap}"><TextBlock Text="F11" FontSize="13"/></Border>
+                        <TextBlock VerticalAlignment="Center" Text="На весь экран"/>
+                    </StackPanel>
+                </Button>
+                <Button DockPanel.Dock="Right" Background="Transparent" BorderBrush="Transparent" Padding="6,4"
+                        Margin="0,0,8,0" Click="DistanceClick" ToolTip="Изменить расстояние до двери">
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource KeyCap}"><TextBlock Text="Пробел" FontSize="13"/></Border>
+                        <TextBlock x:Name="DistanceLabel" VerticalAlignment="Center" Text="Отойти"/>
+                    </StackPanel>
+                </Button>
+                <Ellipse x:Name="Led" Width="8" Height="8" Fill="#86E3CC" Margin="1,0,10,0"/>
+                <TextBlock x:Name="Status" VerticalAlignment="Center" FontWeight="SemiBold" Text="Запуск"/>
+                <TextBlock x:Name="Details" VerticalAlignment="Center" Foreground="#A5B6C5" Margin="10,0,0,0"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
