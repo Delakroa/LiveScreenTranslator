@@ -35,6 +35,7 @@
 - [Сравнение облачных и локальных переводчиков](docs/TRANSLATION_ENGINES.md)
 - [Контроль расходов и варианты использования действующей подписки](docs/LST-7_CLOUD_BUDGET.md)
 - [Эксперимент на 32 игровых фразах](docs/LOCAL_BENCHMARK.md)
+- [Как вместе проверить первую сборку на сцене с дверью](docs/LST-11_JOINT_TESTING.md)
 - [Как проверить перевод в игре](docs/TEST_PLAN.md)
 - [Правила работы с ветками и pull request](CONTRIBUTING.md)
 - [Первоначальная настройка проекта](docs/LST-1_PROJECT_FOUNDATION.md)
