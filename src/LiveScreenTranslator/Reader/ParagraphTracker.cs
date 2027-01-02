@@ -79,6 +79,7 @@ internal sealed class ParagraphTracker
                         text.AsSpan(0, text.Length - 1).SequenceEqual(old.Text.AsSpan(0, old.Text.Length - 1)))
                         text = old.Text;
                     if (text != old.Text && Math.Abs(box.Width - anchor.Width) <= height * 1.5 &&
+                        !ChangedLabel(old.Text, text) &&
                         IsMinorChange(old.Text, text) && slot.Pending != text)
                     {
                         pending = text;
@@ -106,13 +107,24 @@ internal sealed class ParagraphTracker
         return result;
     }
 
+    // Даже одна новая буква в подписи может означать смену говорящего.
+    private static bool ChangedLabel(string a, string b)
+    {
+        int i = a.IndexOf(':'), j = b.IndexOf(':');
+        return (i is >= 2 and <= 40 || j is >= 2 and <= 40) &&
+            (i != j || !a.AsSpan(0, i).SequenceEqual(b.AsSpan(0, j)));
+    }
+
     private static string RemoveMarker(string text)
     {
+        if (text.Length >= 4 && text[^1] is '▼' or '▽' && text[^2] is '.' or '!' or '?' or '…' &&
+            char.IsAsciiLetter(text[^3]))
+            return text[..^1];
         if (text.Length < 5 || text[^2] != ' ' || text[^1] is not ('V' or 'v' or '▽' or '▼'))
             return text;
         var ending = text.AsSpan(0, text.Length - 2).TrimEnd("\"”’'".AsSpan());
         if (ending.Length < 3 || !char.IsAsciiLetter(ending[^2]) && ending[^2] is not ('.' or '!' or '?')) return text;
-        if (ending[^1] is '.' or '!' or '?') return text[..^2];
+        if (ending[^1] is '.' or '!' or '?' or '…') return text[..^2];
         if (text.Length >= 16 && text[^3] == ':') return text[..^3] + ".";
         return text;
     }

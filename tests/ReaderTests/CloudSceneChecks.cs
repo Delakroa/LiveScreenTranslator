@@ -19,7 +19,8 @@ internal static class CloudSceneChecks
         const string first = "We have to cross the bridge\nbefore the river freezes.";
         const string translation = "Нам надо перейти мост, пока река не замёрзла.";
         var line = Label(first, 30);
-        var scene = Scene("Dialogue test", line, Label("Choose Character", 150));
+        var command = Label("Choose Character", 150);
+        var scene = Scene("Dialogue test", line, command);
         var other = Scene("Other test", Label("The treasure is under the stairs.", 30));
         other.Height = 100;
         other.Top = scene.Top + scene.Height + 8;
@@ -45,6 +46,35 @@ internal static class CloudSceneChecks
             var translated = await NextAsync(r => !r.Pending);
             Check(translated.Rows.Any(r => r.FromCloud && r.LineCount == 2 &&
                 r.Translation == translation), "missing cloud dialogue");
+
+            // Перемещение команды подтверждает, что кадр с каждой фазой мигания дошёл до OCR.
+            var dpi = VisualTreeHelper.GetDpi(scene);
+            var box = translated.Lines[1].Bounds;
+            double half = Math.Max(5, Math.Round(translated.Lines[1].InkHeight * .42)) / dpi.DpiScaleX;
+            var marker = new System.Windows.Shapes.Polygon
+            {
+                Fill = Brushes.Black, Points = [new(0, 0), new(2 * half, 0), new(half, half)]
+            };
+            Canvas.SetLeft(marker, (box.X + box.Width - 2) / dpi.DpiScaleX);
+            Canvas.SetTop(marker, (box.Y + box.Height * .35) / dpi.DpiScaleY);
+            ((Canvas)scene.Content).Children.Add(marker);
+            for (int i = 0; i < 6; i++)
+            {
+                bool show = i % 2 == 0;
+                marker.Visibility = show ? Visibility.Visible : Visibility.Hidden;
+                Canvas.SetLeft(command, show ? 155 : 32);
+                await NextAsync(r =>
+                {
+                    Check(!r.Pending && r.Rows.Any(row => row.FromCloud && row.Translation == translation) &&
+                        r.Lines.Take(2).Select(l => (l.Bounds, l.Translation))
+                            .SequenceEqual(translated.Lines.Take(2).Select(l => (l.Bounds, l.Translation))),
+                        "dialogue changed while marker blinked");
+                    return r.Lines.Length == 3 && (r.Lines[2].Bounds.X > 100 * dpi.DpiScaleX) == show;
+                });
+                Check(!receiver.Requests.Reader.TryPeek(out _), "repeated dialogue request while marker blinked");
+            }
+            ((Canvas)scene.Content).Children.Remove(marker);
+            Console.WriteLine("OK six captured marker frames, stable translation, no repeated cloud request");
 
             Canvas.SetLeft(line, 126);
             var moved = await NextAsync(r => r.Lines.Length == 3 &&
@@ -81,6 +111,27 @@ internal static class CloudSceneChecks
             CheckConcise(await NextAsync(r => r.Lines.Length == 3 &&
                 r.Lines[0].Bounds.X < concise.Lines[0].Bounds.X - 40));
             Check(!receiver.Requests.Reader.TryPeek(out _), "repeated short translation or separate tail request");
+
+            // Одна фраза с разными подписями. В запрос не попадает подпись.
+            foreach (var (name, gender, answer, cached) in new[] {
+                ("King", "m", "Я сделал это.", false), ("Queen", "f", "Я сделала это.", false),
+                ("King", "m", "Я сделал это.", true) })
+            {
+                line.Text = name + ": I did it.";
+                var current = await NextAsync(r => r.Rows.Any(row => row.Original == line.Text));
+                Check(current.Pending == !cached, "speaker cache hit or miss");
+                if (current.Pending)
+                {
+                    var speech = await receiver.ExpectAsync("I did it.");
+                    Check(speech.Gender == gender, "wrong cloud speaker gender");
+                    speech.Answer.SetResult(answer);
+                    current = await NextAsync(r => !r.Pending && r.Rows.Any(row => row.Original == line.Text));
+                }
+                Check(current.Rows.Any(row => row.FromCloud && row.Gender == gender &&
+                    row.Speaker == name.ToUpperInvariant() && row.Translation.EndsWith(answer)),
+                    "wrong cached speaker in cloud scene");
+            }
+            Console.WriteLine("OK cloud speaker change with identical dialogue");
 
             line.Text = "We need to cross the river.";
             var invalid = await receiver.ExpectAsync(line.Text);
@@ -203,7 +254,7 @@ internal static class CloudSceneChecks
         };
     }
 
-    private sealed record Request(string Model, string Text, CancellationToken Token)
+    private sealed record Request(string Model, string Text, CancellationToken Token, string? Gender)
     {
         internal TaskCompletionSource<string> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -215,7 +266,7 @@ internal static class CloudSceneChecks
         public Task<string> TranslateAsync(string model, string english, CancellationToken token,
             string? narratorGender = null, Func<bool>? canSend = null)
         {
-            var request = new Request(model, english, token);
+            var request = new Request(model, english, token, narratorGender);
             Requests.Writer.TryWrite(request);
             // Имитируем сервер, который завершает уже начатый запрос даже после отмены.
             return request.Answer.Task;

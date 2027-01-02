@@ -37,8 +37,12 @@ internal static class DialogueSentences
     internal static Task<string[]> TranslateAsync(LocalModel model, string[] batch, CancellationToken token,
         CharacterNames? glossary = null) => TranslateAsync(model.TranslateAsync, batch, token, glossary);
 
+    internal static Task<string[]> TranslateAsync(LocalModel model, TranslationKey[] batch, CancellationToken token,
+        CharacterNames? glossary) => TranslateAsync(model.TranslateAsync, batch.Select(k => k.Text).ToArray(),
+            token, glossary, batch.Select(k => k.Gender).ToArray());
+
     internal static async Task<string[]> TranslateAsync(Func<string[], CancellationToken, Task<string[]>> translate,
-        string[] batch, CancellationToken token, CharacterNames? glossary = null)
+        string[] batch, CancellationToken token, CharacterNames? glossary = null, string?[]? genders = null)
     {
         // Модель иногда пропускает вопрос в середине длинной реплики.
         // Передаём предложения по отдельности, собираем в исходном порядке.
@@ -63,7 +67,7 @@ internal static class DialogueSentences
             var fallback = await TranslatePartsAsync(retry.Select(i => plain[i]).ToArray()).ConfigureAwait(false);
             for (int j = 0; j < retry.Count; j++) answers[retry[j]] = fallback[j];
         }
-        return Assemble(groups, answers, glossary.NarratorGender);
+        return Assemble(groups, answers, glossary.NarratorGender, genders);
 
         // Восемь реплик могут дать до 48 предложений. Ограничиваем каждый
         // запрос к локальному процессу, включая повтор без подстановки имён.
@@ -132,7 +136,8 @@ internal static class DialogueSentences
         return answer;
     }
 
-    internal static string[] Assemble(string[][] groups, string[] answers, string? narratorGender = null)
+    internal static string[] Assemble(string[][] groups, string[] answers, string? narratorGender = null,
+        string?[]? genders = null)
     {
         // LocalModel проверяет длину ответа. Для каждой исходной заявки нужны
         // все части, иначе оставляем возможность перевести её построчно.
@@ -146,10 +151,12 @@ internal static class DialogueSentences
                 translated[j] = ReadingSession.CheckTranslation(source[j], answers[next++]);
             // После разбиения фраза внутри кавычек может выглядеть как отдельное «I …».
             // Пропускаем всю реплику, если хотя бы в одной её части есть признаки чужой речи.
-            if (narratorGender is "m" or "f" &&
+            // Неизвестный говорящий с подписью не наследует род рассказчика.
+            string? gender = genders == null ? narratorGender : genders[i];
+            if (gender is "m" or "f" &&
                 !source.Any(s => SpeechMarker.IsMatch(s)) && !translated.Any(s => SpeechMarker.IsMatch(s)))
                 for (int j = 0; j < source.Length; j++)
-                    translated[j] = AgreeWithNarrator(source[j], translated[j], narratorGender);
+                    translated[j] = AgreeWithNarrator(source[j], translated[j], gender);
             result[i] = translated.Contains("") ? "" : string.Join(' ', translated);
         }
         return result;

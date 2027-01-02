@@ -1,10 +1,14 @@
 namespace LiveScreenTranslator.Reader;
 
-internal sealed record TextBlockGroup(string Text, OcrLine[] Lines, bool IsFallback = false);
+internal sealed record TextBlockGroup(string Text, OcrLine[] Lines, bool IsFallback = false)
+{
+    internal SpeakerHint Hint { get; init; }
+    internal TranslationKey DialogueKey => new(Hint.Body ?? Text, Hint.Speaker, Hint.Gender);
+}
 
 internal static class DialogueGrouping
 {
-    internal static TextBlockGroup[] Group(IReadOnlyList<OcrLine> lines)
+    internal static TextBlockGroup[] Group(IReadOnlyList<OcrLine> lines, bool recognizeSpeakers = false)
     {
         if (lines.Count == 0)
             return [];
@@ -15,7 +19,10 @@ internal static class DialogueGrouping
         for (int start = 0; start < sorted.Length;)
         {
             int end = start + 1;
-            if (end < sorted.Length && !HasNeighbour(start) && CanStart(sorted[start].Text))
+            string startText = sorted[start].Text;
+            if (recognizeSpeakers && startText.Contains(':') && SpeakerContext.TrySplit(startText, out _, out var body))
+                startText = body;
+            if (end < sorted.Length && !HasNeighbour(start) && CanStart(startText))
             {
                 while (end < sorted.Length && end - start < 4 && !HasNeighbour(end) &&
                        CanContinue(sorted[start], sorted[end - 1], sorted[end]))

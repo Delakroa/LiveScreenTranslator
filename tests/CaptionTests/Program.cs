@@ -69,6 +69,7 @@ internal static class Program
         DialogueEnglishChecks.Verify();
         CharacterNameChecks.Verify();
         DialogueFallbackChecks.Verify();
+        SpeakerChecks.Verify();
         ParagraphChecks.Verify();
         TranslationGuardChecks.Verify();
         OverlayGeometryChecks.Verify();

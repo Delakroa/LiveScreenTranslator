@@ -21,11 +21,11 @@ internal sealed record CloudConsent(Source Window, ICloudTranslator Translator, 
 // Изменение планов, приём ответа и остановка сериализуются с публикацией кадра.
 // Запрос не занимает поток локального переводчика и не получает доступ к пикселям.
 internal sealed class DialogueCloud(Source source, CloudConsent consent, object gate,
-    Action<string, string> completed, Func<long>? clock = null)
+    Action<TranslationKey, string> completed, Func<long>? clock = null)
 {
     private long Now => clock?.Invoke() ?? Environment.TickCount64;
-    private readonly Dictionary<string, CancellationTokenSource> _active = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _local = new(StringComparer.Ordinal);
+    private readonly Dictionary<TranslationKey, CancellationTokenSource> _active = [];
+    private readonly HashSet<TranslationKey> _local = [];
     private long _retryAfter;
     private int _timeouts;
     internal string? Notice { get; private set; }
@@ -44,7 +44,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
     internal static bool IsDialogue(TranslationPlan plan)
     {
         if (plan.Prompt != null || plan.Term != null) return false;
-        string text = plan.Original.Trim().TrimEnd('"', '”', '’', '\'');
+        string text = plan.Key.Text.Trim().TrimEnd('"', '”', '’', '\'');
         if (text.Length is < 6 or > 1200 || text[^1] is not ('.' or '!' or '?' or '…') ||
             text.AsSpan().IndexOfAny("[]{}|%@") >= 0 || text.Contains("://") ||
             !text.Any(char.IsAsciiLetterLower) || text.Count(char.IsAsciiLetter) < 5)
@@ -53,9 +53,9 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
         return first.Length < text.Length && first is not ("press" or "hold" or "tap" or "click" or "release");
     }
 
-    internal bool Pending(string text) => _active.ContainsKey(text);
+    internal bool Pending(TranslationKey key) => _active.ContainsKey(key);
 
-    internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0, string? narratorGender = null)
+    internal void Update(IEnumerable<TranslationPlan> missing, long padStamp = 0)
     {
         if (Disabled) return;
         if (consent.Revoked)
@@ -63,26 +63,26 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
             Disable();
             return;
         }
-        var visible = missing.Where(IsDialogue).Select(p => p.ModelText).ToHashSet(StringComparer.Ordinal);
+        var visible = missing.Where(IsDialogue).Select(p => p.Key).ToHashSet();
         foreach (var key in _active.Keys.Where(k => !visible.Contains(k)).ToArray())
             Cancel(key);
         _local.IntersectWith(visible);
-        foreach (var text in visible)
+        foreach (var key in visible)
         {
-            if (_active.ContainsKey(text) || _local.Contains(text)) continue;
+            if (_active.ContainsKey(key) || _local.Contains(key)) continue;
             // При перегрузке не накапливаем очередь и не перезаписываем уже выбранный перевод на ПК.
             if (_active.Count >= 2 || Now < _retryAfter)
             {
-                _local.Add(text);
+                _local.Add(key);
                 continue;
             }
             var stop = new CancellationTokenSource();
-            _active.Add(text, stop);
-            _ = Task.Run(() => TranslateAsync(text, stop, padStamp, narratorGender));
+            _active.Add(key, stop);
+            _ = Task.Run(() => TranslateAsync(key, stop, padStamp));
         }
     }
 
-    private async Task TranslateAsync(string text, CancellationTokenSource stop, long padStamp, string? narratorGender)
+    private async Task TranslateAsync(TranslationKey key, CancellationTokenSource stop, long padStamp)
     {
         bool CanSend() => !stop.IsCancellationRequested && CheckWindow() && WritingPad.Stamp(source) == padStamp;
         string answer = "";
@@ -95,9 +95,11 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
             if (CanSend())
             {
                 stop.Token.ThrowIfCancellationRequested();
-                var result = await consent.Translator.TranslateAsync(consent.Model, text, stop.Token, narratorGender, CanSend)
+                // Имя говорящего остаётся в локальном ключе, в запросе только реплика и грамматический род.
+                string? gender = key.Gender is "m" or "f" ? key.Gender : null;
+                var result = await consent.Translator.TranslateAsync(consent.Model, key.Text, stop.Token, gender, CanSend)
                     .WaitAsync(stop.Token);
-                answer = ReadingSession.CheckTranslation(text, result);
+                answer = ReadingSession.CheckTranslation(key.Text, result);
             }
             if (answer.Length == 0) failure = CloudFailure.Invalid;
         }
@@ -109,13 +111,13 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
         {
             using (stop)
             {
-                if (!_active.TryGetValue(text, out var current) || current != stop) return;
-                _active.Remove(text);
+                if (!_active.TryGetValue(key, out var current) || current != stop) return;
+                _active.Remove(key);
                 if (WritingPad.Stamp(source) != padStamp) return;
                 if (!allowed || consent.Revoked)
                 {
                     Disable();
-                    completed(text, "");
+                    completed(key, "");
                     return;
                 }
                 bool timedOut = stop.IsCancellationRequested;
@@ -125,7 +127,7 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
 
                 if (failure != null)
                 {
-                    _local.Add(text);
+                    _local.Add(key);
                     if (failure is CloudFailure.Quota or CloudFailure.Region or CloudFailure.SignIn)
                     {
                         _retryAfter = long.MaxValue;
@@ -148,14 +150,14 @@ internal sealed class DialogueCloud(Source source, CloudConsent consent, object 
                 }
                 else if (Now >= _retryAfter)
                     Notice = null;
-                completed(text, failure == null ? answer : "");
+                completed(key, failure == null ? answer : "");
             }
         }
     }
 
-    private void Cancel(string text)
+    private void Cancel(TranslationKey key)
     {
-        if (_active.Remove(text, out var source))
+        if (_active.Remove(key, out var source))
             _ = source.CancelAsync();
     }
 

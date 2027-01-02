@@ -216,8 +216,9 @@ internal partial class ReaderWindow : Window
             Rows.ItemsSource = reading.Rows.Select(line => new
             {
                 line.Original,
-                Badge = line.FromCloud ? "ChatGPT" : complete && line.Translation.Length == 0 ? "оригинал" :
-                    line.FromGlossary ? "словарь" : line.IsPrompt ? "подсказка" : line.LineCount > 1 ? "реплика" : "",
+                Badge = Badge(line, complete),
+                Context = line.Speaker == null ? null : "Говорящий по подписи — " + line.Speaker +
+                    (line.Gender switch { "m" => " · мужской род", "f" => " · женский род", _ => " · род неизвестен" }),
                 Translation = line.Translation.Length > 0 ? line.Translation : reading.Pending ? "…" : "—"
             }).ToArray();
         }
@@ -253,6 +254,18 @@ internal partial class ReaderWindow : Window
         Paint();
     }
 
+    private static string Badge(Readout line, bool complete)
+    {
+        if (complete && line.Translation.Length == 0) return "оригинал";
+        if (line.Speaker != null)
+        {
+            string who = line.Gender switch { "m" => "м. р.", "f" => "ж. р.", _ => "род ?" };
+            return line.FromCloud ? "ChatGPT · " + who : who;
+        }
+        return line.FromCloud ? "ChatGPT" : line.FromGlossary ? "словарь" :
+            line.IsPrompt ? "подсказка" : line.LineCount > 1 ? "реплика" : "";
+    }
+
     private void TranslationOptionsClick(object sender, RoutedEventArgs e)
     {
         if (_session == null) return;
@@ -264,8 +277,8 @@ internal partial class ReaderWindow : Window
     {
         Narrator.Text = _session?.NarratorGender switch
         {
-            "m" => "Рассказчик · м. р.",
-            "f" => "Рассказчик · ж. р.",
+            "m" => "Без подписи · м. р.",
+            "f" => "Без подписи · ж. р.",
             _ => ""
         };
         Narrator.Visibility = Glossary.IsChecked == true && Narrator.Text.Length > 0

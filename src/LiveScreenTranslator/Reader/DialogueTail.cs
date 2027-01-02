@@ -14,8 +14,9 @@ internal sealed record DialogueTail(string Text, long Until)
             return null;
         var end = group.Text.AsSpan().TrimEnd("\"”’'".AsSpan());
         if (end.IsEmpty || end[^1] is '.' or '!' or '?' or '…' or ':') return null;
-        if (previous?.Text == group.Text) return previous;
-        return new DialogueTail(group.Text, now + (quiet ? 620 : 280));
+        string text = group.DialogueKey.Text;
+        if (previous?.Text == text) return previous;
+        return new DialogueTail(text, now + (quiet ? 620 : 280));
     }
 
     internal int Remaining(string text, long now) => text == Text ? (int)Math.Max(0, Until - now) : 0;

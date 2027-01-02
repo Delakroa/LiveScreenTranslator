@@ -36,6 +36,8 @@ internal static class Program
                 }
                 else if (args.Contains("--type"))
                     await TypeTests.VerifyAsync();
+                else if (args.Contains("--marker"))
+                    await MarkerTrial.RunAsync(args.Contains("--measure"));
                 else if (args.Contains("--benchmark"))
                     await OcrBenchmark.RunAsync();
                 else if (args.Contains("--prompts"))
@@ -199,6 +201,20 @@ internal static class Program
         Present(restored.Lines);
         Check(layer.IsVisible, "overlay missing after restore");
         Console.WriteLine("OK minimize, clear, resume on fresh frame");
+
+        foreach (var (label, gender, expected) in new[] {
+            ("King", "m", "Король: Я сделал это."), ("Queen", "f", "Королева: Я сделала это."),
+            ("King", "m", "Король: Я сделал это.") })
+        {
+            text.Text = label + ": I did it.";
+            var reading = await NextFinal();
+            var row = reading.Rows.Single();
+            Check(row.Original == text.Text && row.Speaker == label.ToUpperInvariant() && row.Gender == gender &&
+                row.Translation == expected && !row.FromCloud && row.Translation == reading.Lines.Single().Translation,
+                $"speaker agreement for {label} on PC: {row.Original} / {row.Translation}");
+            Present(reading.Lines);
+        }
+        Console.WriteLine("OK local speaker agreement and cache on repeated lines");
 
         async Task<Reading> NextFinal()
         {
