@@ -31,6 +31,7 @@
 ## Документация
 
 - [Этапы разработки и открытые вопросы](docs/PRODUCT_ROADMAP.md)
+- [Предлагаемая архитектура Windows и проверки по сборкам](docs/LST-10_WINDOWS_ARCHITECTURE.md)
 - [Сравнение облачных и локальных переводчиков](docs/TRANSLATION_ENGINES.md)
 - [Контроль расходов и варианты использования действующей подписки](docs/LST-7_CLOUD_BUDGET.md)
 - [Эксперимент на 32 игровых фразах](docs/LOCAL_BENCHMARK.md)
