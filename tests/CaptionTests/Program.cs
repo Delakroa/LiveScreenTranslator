@@ -1,5 +1,6 @@
 using System.Windows.Media.Imaging;
 using LiveScreenTranslator.Scene;
+using LiveScreenTranslator.Reader;
 
 internal static class Program
 {
@@ -43,5 +44,24 @@ internal static class Program
             }
         }
         Console.WriteLine($"PASS: {count} caption checks");
+
+        (string source, string answer, bool show)[] checks =
+        [
+            ("3 of 10 books", "3 из 10 книг", true),
+            ("3 of 10 books", "3 книги", false),
+            ("3 of 10 books", "10 из 3 книг", false),
+            ("3 of 10 books", "3 из 100 книг", false),
+            ("Item 28", "  ", false),
+            ("Item 28", "Item 28", false),
+            ("Item 28", "New item 28", false),
+            ("Two books", "2 книги", true)
+        ];
+        foreach (var (source, answer, show) in checks)
+        {
+            string value = ReadingSession.CheckTranslation(source, answer);
+            if (value != (show ? answer : ""))
+                throw new InvalidOperationException("Unexpected translation filter decision");
+        }
+        Console.WriteLine($"PASS: {checks.Length} translation checks");
     }
 }

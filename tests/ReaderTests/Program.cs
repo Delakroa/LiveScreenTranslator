@@ -1,0 +1,138 @@
+using System.IO;
+using System.Threading.Channels;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using LiveScreenTranslator;
+using LiveScreenTranslator.Capture;
+using LiveScreenTranslator.Reader;
+
+// Запуск в интерактивном сеансе Windows. Захват ограничен окном с тестовой строкой.
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        string engine = Path.GetFullPath(args.FirstOrDefault() ??
+            Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/engine"));
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Startup += async (_, _) =>
+        {
+            try
+            {
+                await TestAsync(engine);
+                Console.WriteLine("PASS reader");
+                app.Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"FAIL {ex.GetType().Name} {ex.GetBaseException().Message}");
+                app.Shutdown(1);
+            }
+        };
+        return app.Run();
+    }
+
+    private static async Task TestAsync(string engine)
+    {
+        int coins = Random.Shared.Next(120, 450), platform = Random.Shared.Next(520, 950);
+        var text = new TextBlock
+        {
+            Text = $"Collect {coins} silver coins",
+            FontFamily = new FontFamily("Segoe UI"), FontSize = 26, Foreground = Brushes.Black
+        };
+        Canvas.SetLeft(text, 32);
+        Canvas.SetTop(text, 30);
+        var window = new Window
+        {
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+            ShowActivated = false, ShowInTaskbar = false, Width = 700, Height = 230,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Content = new Canvas { Background = Brushes.White, Children = { text } }
+        };
+        window.Show();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var source = Source.Window(Desktop.Handle(window), "Synthetic");
+        byte[] before = await CaptureAsync(source.Handle);
+        using var overlay = new ReaderOverlay();
+        var layer = Application.Current.Windows.Cast<Window>().Single(w => w != window);
+        var results = Channel.CreateUnbounded<Reading>();
+        using var session = new ReadingSession(source, engine, r => results.Writer.TryWrite(r),
+            error => results.Writer.TryComplete(new InvalidOperationException(error)));
+
+        await ExpectAsync("new text", coins);
+        byte[] after = await CaptureAsync(source.Handle);
+        Check(before.AsSpan().SequenceEqual(after), "overlay changed captured pixels");
+        await CheckStableAsync();
+
+        Canvas.SetLeft(text, 130);
+        Canvas.SetTop(text, 145);
+        await ExpectAsync("moved text", coins, cached: true);
+
+        text.Text = $"The train leaves from platform {platform}";
+        await ExpectAsync("replacement", platform);
+        text.Text = "";
+        var empty = await results.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Check(!empty.Pending && empty.Lines.Length == 0, "stale reading after clearing text");
+        overlay.Present(source.Area(), empty.Lines);
+        Check(!layer.IsVisible, "overlay still visible after clearing text");
+        await CheckStableAsync();
+        Console.WriteLine("OK cleared text");
+
+        async Task ExpectAsync(string step, int number, bool cached = false)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Reading result;
+            do
+            {
+                result = await results.Reader.ReadAsync(timeout.Token);
+                Check(result.Lines.Length == 1 && result.Lines[0].Original == text.Text, $"{step}: OCR");
+                Check(!cached || !result.Pending, $"{step}: lost translation cache");
+                overlay.Present(source.Area(), result.Lines.Where(l => l.Translation.Length > 0).ToArray());
+            } while (result.Pending);
+
+            var line = result.Lines[0];
+            Check(line.Translation.Any(c => c is >= 'А' and <= 'я' or 'Ё' or 'ё') &&
+                string.Concat(line.Translation.Where(char.IsAsciiDigit)) == number.ToString(),
+                $"{step}: missing Cyrillic or changed number");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var surface = (FrameworkElement)layer.Content;
+            var area = source.Area();
+            Check(layer.IsVisible && Desktop.OnScreen(surface) == area &&
+                result.Width == area.Width && result.Height == area.Height, $"{step}: overlay area");
+            var original = Desktop.OnScreen(text);
+            var center = surface.PointFromScreen(new Point(
+                original.X + original.Width / 2, original.Y + original.Height / 2));
+            var drawing = VisualTreeHelper.GetDrawing(surface);
+            Check(drawing != null && drawing.Bounds.Contains(center) && drawing.Bounds.Height < 70 &&
+                HasGlyphs(drawing), $"{step}: displayed translation position");
+            Console.WriteLine($"OK {step} ({result.ElapsedMs} ms from frame to result)");
+        }
+
+        async Task CheckStableAsync()
+        {
+            await Task.Delay(650);
+            Check(!results.Reader.TryPeek(out _) && !results.Reader.Completion.IsCompleted,
+                "repeated reading or capture failure on unchanged window");
+        }
+    }
+
+    private static bool HasGlyphs(Drawing drawing) => drawing is GlyphRunDrawing ||
+        drawing is DrawingGroup group && group.Children.Any(HasGlyphs);
+
+    private static async Task<byte[]> CaptureAsync(nint hwnd)
+    {
+        var frame = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var capture = new ScreenCapture(hwnd, false,
+            (pixels, _, height, stride) => frame.TrySetResult(pixels.AsSpan(0, stride * height).ToArray()),
+            error => frame.TrySetException(new InvalidOperationException(error)));
+        return await frame.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static void Check(bool success, string message)
+    {
+        if (!success)
+            throw new InvalidOperationException(message);
+    }
+}

@@ -10,15 +10,16 @@ internal sealed class ScreenCapture : IDisposable
 {
     private const DirectXPixelFormat Format = DirectXPixelFormat.B8G8R8A8UIntNormalized;
     private const int FrameCount = 2;
-    private readonly PeriodicTimer _timer = new(TimeSpan.FromMilliseconds(50));
+    private readonly PeriodicTimer _timer;
     private readonly Action<byte[], int, int, int> _onFrame;
     private readonly Action<string> _onError;
     private int _stopped;
 
     // Буфер BGRA принадлежит захвату и действителен только до возврата из onFrame.
     internal ScreenCapture(nint target, bool isMonitor,
-        Action<byte[], int, int, int> onFrame, Action<string> onError)
+        Action<byte[], int, int, int> onFrame, Action<string> onError, int intervalMs = 50)
     {
+        _timer = new PeriodicTimer(TimeSpan.FromMilliseconds(intervalMs));
         _onFrame = onFrame;
         _onError = onError;
 
